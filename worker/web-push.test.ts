@@ -160,7 +160,7 @@ describe("Web Crypto Web Push (RFC 8291 & RFC 8292)", () => {
     expect(text).toBe(original);
   });
 
-  it("uses redirect: error and never leaks upstream response body text", async () => {
+  it("uses redirect: manual, rejects 3xx without following, and never leaks upstream response body text", async () => {
     const kp = (await crypto.subtle.generateKey(
       { name: "ECDSA", namedCurve: "P-256" },
       true,
@@ -181,34 +181,57 @@ describe("Web Crypto Web Push (RFC 8291 & RFC 8292)", () => {
     );
     const authSecret = crypto.getRandomValues(new Uint8Array(16));
 
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response("INTERNAL_UPSTREAM_SENSITIVE_ERROR_BODY", { status: 502 }),
-    );
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response("INTERNAL_UPSTREAM_SENSITIVE_ERROR_BODY", { status: 502 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { Location: "https://evil.example/steal" },
+        }),
+      );
+
+    const subscription = {
+      endpoint: "https://fcm.googleapis.com/fcm/send/sample",
+      keys: {
+        p256dh: base64UrlEncode(uaPublic),
+        auth: base64UrlEncode(authSecret),
+      },
+    };
+    const vapid = {
+      publicKey: base64UrlEncode(rawPub),
+      privateKey: jwkPriv.d!,
+      subject: "mailto:test@example.com",
+    };
 
     try {
       const result = await sendPushNotification(
-        {
-          endpoint: "https://fcm.googleapis.com/fcm/send/sample",
-          keys: {
-            p256dh: base64UrlEncode(uaPublic),
-            auth: base64UrlEncode(authSecret),
-          },
-        },
+        subscription,
         { title: "wisp", body: "test" },
-        {
-          publicKey: base64UrlEncode(rawPub),
-          privateKey: jwkPriv.d!,
-          subject: "mailto:test@example.com",
-        },
+        vapid,
       );
 
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       const [, init] = fetchSpy.mock.calls[0];
-      expect(init?.redirect).toBe("error");
+      expect(init?.redirect).toBe("manual");
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.reason).toBe("Push service HTTP 502");
         expect(result.reason).not.toContain("INTERNAL_UPSTREAM_SENSITIVE_ERROR_BODY");
+      }
+
+      const redirectResult = await sendPushNotification(
+        subscription,
+        { title: "wisp", body: "test" },
+        vapid,
+      );
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(redirectResult.ok).toBe(false);
+      if (!redirectResult.ok) {
+        expect(redirectResult.status).toBe(302);
+        expect(redirectResult.expired).toBe(false);
       }
     } finally {
       fetchSpy.mockRestore();

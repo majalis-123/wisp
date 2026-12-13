@@ -216,9 +216,13 @@ export async function sendPushNotification(
       encryptWebPushPayload(subscription, JSON.stringify(payload)),
     ]);
 
+    // Use redirect: "manual" (not "error") because Cloudflare Workers with
+    // compatibility_date < 2026-12-22 throws TypeError on redirect: "error"
+    // before sending any request. Non-2xx (including 3xx) is rejected below
+    // without following the redirect target.
     const res = await fetch(subscription.endpoint, {
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       headers: {
         Authorization: authorization,
         "Content-Encoding": "aes128gcm",

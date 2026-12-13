@@ -104,8 +104,8 @@ export function isValidPushSubscription(sub: unknown): sub is PushSubscriptionJS
   if (!candidate.endpoint || !isAllowedPushEndpoint(candidate.endpoint)) return false;
   if (!candidate.keys || typeof candidate.keys !== "object") return false;
   const { p256dh, auth } = candidate.keys;
-  if (typeof p256dh !== "string" || !/^[A-Za-z0-9_-]{80,120}$/.test(p256dh)) return false;
-  if (typeof auth !== "string" || !/^[A-Za-z0-9_-]{16,48}$/.test(auth)) return false;
+  if (typeof p256dh !== "string" || !/^[A-Za-z0-9_-]{80,120}={0,2}$/.test(p256dh)) return false;
+  if (typeof auth !== "string" || !/^[A-Za-z0-9_-]{16,48}={0,2}$/.test(auth)) return false;
   return true;
 }
 
