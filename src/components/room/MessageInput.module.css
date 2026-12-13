@@ -2,7 +2,7 @@
   position: relative;
   z-index: 20;
   flex-shrink: 0;
-  padding: 8px 12px calc(10px + var(--safe-bottom));
+  padding: 8px 12px max(8px, var(--safe-bottom));
   border-top: 1px solid var(--border);
   background: var(--composer-bg, var(--bg-elevated));
   display: flex;

@@ -109,8 +109,7 @@ export function computeViewportLayout(
     iosDelta > KEYBOARD_THRESHOLD_PX || androidDelta > KEYBOARD_THRESHOLD_PX;
 
   const pinViewport =
-    metrics.hasVisualViewport &&
-    (keyboardOpen || roundedTop > 0 || heightDiff > VIEWPORT_EPSILON_PX);
+    metrics.hasVisualViewport && (keyboardOpen || roundedTop > 0);
 
   return {
     keyboardOpen,

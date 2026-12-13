@@ -89,7 +89,7 @@ describe("viewportLayout", () => {
     expect(res.pinViewport).toBe(false);
   });
 
-  it("pins viewport whenever vv.offsetTop > 0 or height delta > 2px even if below keyboard threshold", () => {
+  it("pins when the visual viewport is shifted, and stays full-screen when only the height differs", () => {
     const initial = createInitialViewportState(844, 390, 844, 390);
 
     const shifted = computeViewportLayout(
@@ -122,7 +122,7 @@ describe("viewportLayout", () => {
       initial,
     );
     expect(slightResize.keyboardOpen).toBe(false);
-    expect(slightResize.pinViewport).toBe(true);
+    expect(slightResize.pinViewport).toBe(false);
     expect(slightResize.height).toBe(800);
   });
 
