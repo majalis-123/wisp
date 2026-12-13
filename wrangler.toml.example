@@ -1,0 +1,45 @@
+name = "secret-room"
+main = "worker/index.ts"
+compatibility_date = "2025-06-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"
+binding = "ASSETS"
+
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "RoomObject"
+
+[[durable_objects.bindings]]
+name = "PAIR"
+class_name = "PairObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomObject"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["PairObject"]
+
+[vars]
+ALLOWED_ORIGINS = "https://your-worker.your-subdomain.workers.dev"
+VAPID_PUBLIC_KEY = "your-vapid-public-key"
+# VAPID_PRIVATE_KEY は wrangler secret put で設定（ローカル開発時は .dev.vars に記載）
+VAPID_SUBJECT = "mailto:you@example.com"
+
+# ローカル開発で localhost を許可したい場合の例（`wrangler dev --env dev`）:
+# [env.dev.vars]
+# ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8787,http://127.0.0.1:8787"
+# VAPID_PUBLIC_KEY = "your-vapid-public-key"
+# VAPID_SUBJECT = "mailto:you@example.com"
+#
+# [[env.dev.durable_objects.bindings]]
+# name = "ROOM"
+# class_name = "RoomObject"
+#
+# [[env.dev.durable_objects.bindings]]
+# name = "PAIR"
+# class_name = "PairObject"

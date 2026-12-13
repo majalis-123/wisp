@@ -1,0 +1,347 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type RefObject,
+} from "react";
+import type { ChatMessage } from "@/types/protocol";
+import type { SendMessageOptions } from "@/features/room/useRoom";
+import { validateMessage } from "@/lib/validation";
+import { useAppLock } from "@/features/lock/AppLockContext";
+import { formatPhotoSize, isSupportedImageFile } from "@/features/media/photoCrypto";
+import { sanitizeReplyExcerpt } from "@/features/room/replyHelpers";
+import { CloseIcon, PhotoIcon, SendIcon } from "@/components/ui/Icons";
+import {
+  SINGLE_LINE_TEXTAREA_HEIGHT,
+  computeTextareaHeight,
+  shouldSubmitOnKeyDown,
+} from "./messageInputHelpers";
+import styles from "./MessageInput.module.css";
+
+type SelectedPhoto = {
+  file: File;
+  previewUrl: string;
+  sizeLabel: string;
+};
+
+type MessageInputProps = {
+  onSend: (text: string, options?: SendMessageOptions) => Promise<boolean>;
+  replyTarget?: ChatMessage | null;
+  onCancelReply?: () => void;
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  disabled?: boolean;
+};
+
+export function MessageInput({
+  onSend,
+  replyTarget = null,
+  onCancelReply,
+  textareaRef: externalTextareaRef,
+  disabled,
+}: MessageInputProps) {
+  const { unlocked, suppressNextHideLock, clearHideLockSuppression } = useAppLock();
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [selectedPhoto, setSelectedPhoto] = useState<SelectedPhoto | null>(null);
+
+  const sendingRef = useRef(false);
+  const unlockedRef = useRef(unlocked);
+  unlockedRef.current = unlocked;
+  const isComposingRef = useRef(false);
+  const lastCompositionEndAtRef = useRef(0);
+  const lastHeightRef = useRef(SINGLE_LINE_TEXTAREA_HEIGHT);
+  const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const textareaRef = externalTextareaRef ?? internalTextareaRef;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedPhotoRef = useRef<SelectedPhoto | null>(null);
+  selectedPhotoRef.current = selectedPhoto;
+
+  useEffect(() => {
+    return () => {
+      if (selectedPhotoRef.current) {
+        URL.revokeObjectURL(selectedPhotoRef.current.previewUrl);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!unlocked) {
+      setText("");
+      setError(null);
+      setSelectedPhoto((prev) => {
+        if (prev) URL.revokeObjectURL(prev.previewUrl);
+        return null;
+      });
+    }
+  }, [unlocked]);
+
+  useEffect(() => {
+    const input = fileInputRef.current;
+    if (!input) return;
+    const handleCancel = () => {
+      clearHideLockSuppression();
+    };
+    input.addEventListener("cancel", handleCancel);
+    return () => {
+      input.removeEventListener("cancel", handleCancel);
+    };
+  }, [clearHideLockSuppression]);
+
+  useEffect(() => {
+    if (replyTarget && !disabled) {
+      textareaRef.current?.focus();
+    }
+  }, [replyTarget?.id, disabled, textareaRef]);
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+
+    if (text === "") {
+      if (lastHeightRef.current !== SINGLE_LINE_TEXTAREA_HEIGHT || el.style.height !== "") {
+        el.style.height = "";
+        el.style.overflowY = "hidden";
+        lastHeightRef.current = SINGLE_LINE_TEXTAREA_HEIGHT;
+      }
+      return;
+    }
+
+    el.style.height = `${SINGLE_LINE_TEXTAREA_HEIGHT}px`;
+    const { height, overflowY } = computeTextareaHeight(el.scrollHeight);
+    el.style.height = `${height}px`;
+    el.style.overflowY = overflowY;
+    lastHeightRef.current = height;
+  }, [text, textareaRef]);
+
+  const handleChange = (value: string) => {
+    setText(value);
+    if (error) setError(null);
+  };
+
+  const clearSelectedPhoto = () => {
+    setSelectedPhoto((prev) => {
+      if (prev) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+  };
+
+  const handlePickPhoto = () => {
+    if (disabled || sending) return;
+    setError(null);
+    suppressNextHideLock();
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    clearHideLockSuppression();
+    const file = e.target.files?.[0];
+    // Reset input value so picking the same image again still triggers onChange.
+    e.target.value = "";
+    if (!file) return;
+
+    if (!isSupportedImageFile(file)) {
+      setError("対応していない画像形式です");
+      return;
+    }
+
+    setError(null);
+    const previewUrl = URL.createObjectURL(file);
+    setSelectedPhoto((prev) => {
+      if (prev) URL.revokeObjectURL(prev.previewUrl);
+      return {
+        file,
+        previewUrl,
+        sizeLabel: formatPhotoSize(file.size),
+      };
+    });
+  };
+
+  const restoreFailedMessage = (failedText: string, hasPhoto: boolean) => {
+    if (!unlockedRef.current) return;
+    if (failedText) {
+      setText((current) => (current ? `${failedText}\n${current}` : failedText));
+    }
+    if (!hasPhoto) {
+      setError("送信できませんでした。通信環境を確認してもう一度お試しください");
+    }
+  };
+
+  const handleSend = async () => {
+    if (sendingRef.current || disabled) return;
+
+    const trimmed = text.trim();
+    const photoToSend = selectedPhotoRef.current;
+    const hasPhoto = Boolean(photoToSend);
+    const validationError = validateMessage(trimmed, hasPhoto);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    const replyToSend = replyTarget;
+    sendingRef.current = true;
+    setSending(true);
+    setError(null);
+    if (!hasPhoto) {
+      setText("");
+    }
+
+    try {
+      const sent = await onSend(trimmed, {
+        replyTo: replyToSend,
+        photoFile: photoToSend?.file ?? null,
+      });
+      if (sent) {
+        if (hasPhoto) {
+          setText("");
+          clearSelectedPhoto();
+        }
+      } else {
+        restoreFailedMessage(hasPhoto ? "" : trimmed, hasPhoto);
+      }
+    } catch {
+      restoreFailedMessage(hasPhoto ? "" : trimmed, hasPhoto);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
+  const canSubmit = !disabled && !sending && (Boolean(text.trim()) || Boolean(selectedPhoto));
+
+  return (
+    <div className={styles.container}>
+      {replyTarget && (
+        <div className={styles.replyBar} role="region" aria-label="返信先">
+          <div className={styles.replyMeta}>
+            <span className={styles.replyLabel}>
+              {replyTarget.isOwn ? "自分への返信" : "相手への返信"}
+            </span>
+            <span className={styles.replyExcerptRow}>
+              {replyTarget.photo && <PhotoIcon size={12} className={styles.replyPhotoIcon} />}
+              <span className={styles.replyExcerpt}>
+                {sanitizeReplyExcerpt(replyTarget.text, Boolean(replyTarget.photo))}
+              </span>
+            </span>
+          </div>
+          <button
+            type="button"
+            className={styles.stripCloseBtn}
+            onClick={() => onCancelReply?.()}
+            aria-label="返信をキャンセル"
+          >
+            <CloseIcon size={15} />
+          </button>
+        </div>
+      )}
+
+      {selectedPhoto && (
+        <div className={styles.photoBar} role="region" aria-label="選択中の写真">
+          <img
+            src={selectedPhoto.previewUrl}
+            alt="選択中の写真プレビュー"
+            className={styles.photoThumb}
+          />
+          <div className={styles.photoMeta}>
+            <span className={styles.photoTitle}>
+              {sending ? "暗号化して送信中..." : "写真を添付"}
+            </span>
+            <span className={styles.photoSub}>
+              {sending ? "自動で圧縮・暗号化しています" : `${selectedPhoto.sizeLabel}・Exif自動削除`}
+            </span>
+          </div>
+          <button
+            type="button"
+            className={styles.stripCloseBtn}
+            onClick={clearSelectedPhoto}
+            disabled={sending}
+            aria-label="写真の添付を取り消す"
+          >
+            <CloseIcon size={15} />
+          </button>
+        </div>
+      )}
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className={styles.fileInput}
+        onChange={handleFileChange}
+        tabIndex={-1}
+        aria-hidden="true"
+      />
+
+      <div className={styles.pill}>
+        <button
+          type="button"
+          className={styles.attachBtn}
+          onClick={handlePickPhoto}
+          disabled={disabled || sending}
+          aria-label="写真を選択"
+          title="写真を選択"
+        >
+          <PhotoIcon size={19} />
+        </button>
+        <textarea
+          ref={textareaRef}
+          className={styles.input}
+          rows={1}
+          value={text}
+          onChange={(e) => handleChange(e.target.value)}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+            lastCompositionEndAtRef.current = performance.now();
+          }}
+          onKeyDown={(e) => {
+            const isCoarsePointer =
+              typeof window !== "undefined" &&
+              Boolean(window.matchMedia?.("(pointer: coarse)").matches);
+            const shouldSend = shouldSubmitOnKeyDown({
+              key: e.key,
+              shiftKey: e.shiftKey,
+              altKey: e.altKey,
+              ctrlKey: e.ctrlKey,
+              metaKey: e.metaKey,
+              isComposing: e.nativeEvent.isComposing,
+              keyCode: e.keyCode,
+              composingRef: isComposingRef.current,
+              lastCompositionEndAt: lastCompositionEndAtRef.current,
+              now: performance.now(),
+              isCoarsePointer,
+            });
+            if (!shouldSend) return;
+            e.preventDefault();
+            void handleSend();
+          }}
+          placeholder={selectedPhoto ? "コメントを追加（省略可）" : "メッセージ"}
+          maxLength={200}
+          disabled={disabled || sending}
+          aria-label="メッセージ入力"
+        />
+        <button
+          type="button"
+          className={styles.sendBtn}
+          onPointerDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => void handleSend()}
+          disabled={!canSubmit}
+          aria-label="送信"
+        >
+          <SendIcon size={17} />
+        </button>
+      </div>
+      {error && (
+        <p className={styles.error} role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

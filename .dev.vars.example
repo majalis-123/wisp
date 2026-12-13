@@ -1,0 +1,4 @@
+# ローカル開発用（git にコミットしない）
+# cp .dev.vars.example .dev.vars して値を設定
+
+VAPID_PRIVATE_KEY=your-vapid-private-key-here

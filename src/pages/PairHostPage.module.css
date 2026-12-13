@@ -1,0 +1,30 @@
+.tokenBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.tokenLabel {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  text-align: left;
+}
+
+.token {
+  display: block;
+  width: 100%;
+  padding: 14px 12px;
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: clamp(11px, 3.2vw, 14px);
+  line-height: 1.5;
+  word-break: break-all;
+  color: var(--text);
+  text-align: center;
+  user-select: all;
+}

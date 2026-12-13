@@ -1,0 +1,914 @@
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { useNavigate } from "react-router-dom";
+import { MessageInput } from "@/components/room/MessageInput";
+import { DrawingCanvas } from "@/components/canvas/DrawingCanvas";
+import { DrawingToolbar } from "@/components/canvas/DrawingToolbar";
+import { MessageList } from "@/components/canvas/FloatingMessage";
+import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+import { useAppLock } from "@/features/lock/AppLockContext";
+import {
+  BellIcon,
+  BrandMark,
+  CheckIcon,
+  CloseIcon,
+  CopyIcon,
+  MessageIcon,
+  PenIcon,
+  SlidersIcon,
+  WispWordmark,
+} from "@/components/ui/Icons";
+import { useRoom } from "@/features/room/useRoom";
+import { getRoomCapabilities } from "@/features/room/messageLifecycle";
+import {
+  computeViewportLayout,
+  createInitialViewportState,
+  isEditableElement,
+} from "@/features/room/viewportLayout";
+import { getPushEnvironment } from "@/features/push/pushClient";
+import type { PushStatusResult } from "@/features/pair/pairApi";
+import { useTheme, type ThemeMode } from "@/lib/theme";
+import type { ChatMessage, Stroke } from "@/types/protocol";
+import styles from "./RoomPage.module.css";
+
+const FOCUS_IN_SYNC_DELAYS_MS = [60, 180, 350, 550];
+const FOCUS_OUT_SYNC_DELAYS_MS = [100, 300];
+const ORIENTATION_SYNC_DELAYS_MS = [120, 300];
+
+function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const html = document.documentElement;
+    const body = document.body;
+    const root = document.getElementById("root");
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    const prevHtmlHeight = html.style.height;
+    const prevBodyHeight = body.style.height;
+    const prevRootOverflow = root?.style.overflow ?? "";
+    const prevRootHeight = root?.style.height ?? "";
+    const prevRootMinHeight = root?.style.minHeight ?? "";
+
+    html.style.overflow = "hidden";
+    body.style.overflow = "hidden";
+    html.style.height = "100%";
+    body.style.height = "100%";
+    if (root) {
+      root.style.overflow = "hidden";
+      root.style.height = "100%";
+      root.style.minHeight = "0";
+    }
+
+    const vv = window.visualViewport;
+    let rafId: number | null = null;
+    const focusInTimers = new Set<ReturnType<typeof setTimeout>>();
+    const focusOutTimers = new Set<ReturnType<typeof setTimeout>>();
+    const orientationTimers = new Set<ReturnType<typeof setTimeout>>();
+
+    let trackerState = createInitialViewportState(
+      window.innerHeight,
+      window.innerWidth,
+      vv?.height,
+      vv?.width,
+    );
+    let lastKeyboardOpen: boolean | null = null;
+    let lastPinned: boolean | null = null;
+    let lastHeight = -1;
+    let lastTop = -1;
+
+    const clearTimerSet = (set: Set<ReturnType<typeof setTimeout>>) => {
+      for (const id of set) clearTimeout(id);
+      set.clear();
+    };
+
+    const apply = () => {
+      rafId = null;
+      const el = shellRef.current;
+      if (!el) return;
+
+      const currentVv = window.visualViewport;
+      const inputFocused = isEditableElement(document.activeElement);
+      const result = computeViewportLayout(
+        {
+          innerHeight: window.innerHeight,
+          innerWidth: window.innerWidth,
+          vvHeight: currentVv?.height ?? window.innerHeight,
+          vvWidth: currentVv?.width ?? window.innerWidth,
+          vvOffsetTop: currentVv?.offsetTop ?? 0,
+          inputFocused,
+          hasVisualViewport: Boolean(currentVv),
+        },
+        trackerState,
+      );
+      trackerState = result.nextState;
+
+      if (result.keyboardOpen !== lastKeyboardOpen) {
+        el.dataset.keyboardOpen = result.keyboardOpen ? "true" : "false";
+        lastKeyboardOpen = result.keyboardOpen;
+      }
+
+      if (!result.pinViewport) {
+        if (lastPinned !== false || lastHeight !== -1 || lastTop !== -1) {
+          el.style.top = "";
+          el.style.height = "";
+          el.style.bottom = "";
+          lastPinned = false;
+          lastHeight = -1;
+          lastTop = -1;
+        }
+        return;
+      }
+
+      if (lastPinned !== true) {
+        el.style.bottom = "auto";
+        lastPinned = true;
+      }
+      if (result.height !== lastHeight) {
+        el.style.height = `${result.height}px`;
+        lastHeight = result.height;
+      }
+      if (result.top !== lastTop) {
+        el.style.top = `${result.top}px`;
+        lastTop = result.top;
+      }
+    };
+
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(apply);
+    };
+
+    const scheduleScroll = () => {
+      const currentVv = window.visualViewport;
+      if (!currentVv) return;
+      const inputFocused = isEditableElement(document.activeElement);
+      const offsetTop = Math.round(currentVv.offsetTop);
+      const heightDiff = Math.abs(window.innerHeight - currentVv.height);
+      if (
+        !lastPinned &&
+        !lastKeyboardOpen &&
+        !inputFocused &&
+        offsetTop === 0 &&
+        heightDiff <= 2
+      ) {
+        return;
+      }
+      scheduleSync();
+    };
+
+    const handleFocusIn = (e: FocusEvent) => {
+      if (!isEditableElement(e.target) && !isEditableElement(document.activeElement)) {
+        return;
+      }
+      clearTimerSet(focusOutTimers);
+      clearTimerSet(focusInTimers);
+      scheduleSync();
+      for (const delay of FOCUS_IN_SYNC_DELAYS_MS) {
+        const timerId = setTimeout(() => {
+          focusInTimers.delete(timerId);
+          apply();
+        }, delay);
+        focusInTimers.add(timerId);
+      }
+    };
+
+    const handleFocusOut = () => {
+      clearTimerSet(focusInTimers);
+      clearTimerSet(focusOutTimers);
+      scheduleSync();
+      for (const delay of FOCUS_OUT_SYNC_DELAYS_MS) {
+        const timerId = setTimeout(() => {
+          focusOutTimers.delete(timerId);
+          apply();
+          const currentVv = window.visualViewport;
+          const stillUnfocused = !isEditableElement(document.activeElement);
+          if (
+            stillUnfocused &&
+            !lastKeyboardOpen &&
+            (window.scrollY !== 0 || (currentVv && Math.round(currentVv.offsetTop) > 0))
+          ) {
+            window.scrollTo(0, 0);
+            scheduleSync();
+          }
+        }, delay);
+        focusOutTimers.add(timerId);
+      }
+    };
+
+    const handleOrientationChange = () => {
+      clearTimerSet(orientationTimers);
+      scheduleSync();
+      for (const delay of ORIENTATION_SYNC_DELAYS_MS) {
+        const timerId = setTimeout(() => {
+          orientationTimers.delete(timerId);
+          apply();
+        }, delay);
+        orientationTimers.add(timerId);
+      }
+    };
+
+    apply();
+    vv?.addEventListener("resize", scheduleSync);
+    vv?.addEventListener("scroll", scheduleScroll);
+    window.addEventListener("resize", scheduleSync);
+    window.addEventListener("orientationchange", handleOrientationChange);
+    document.addEventListener("focusin", handleFocusIn);
+    document.addEventListener("focusout", handleFocusOut);
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      clearTimerSet(focusInTimers);
+      clearTimerSet(focusOutTimers);
+      clearTimerSet(orientationTimers);
+      vv?.removeEventListener("resize", scheduleSync);
+      vv?.removeEventListener("scroll", scheduleScroll);
+      window.removeEventListener("resize", scheduleSync);
+      window.removeEventListener("orientationchange", handleOrientationChange);
+      document.removeEventListener("focusin", handleFocusIn);
+      document.removeEventListener("focusout", handleFocusOut);
+      html.style.overflow = prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow;
+      html.style.height = prevHtmlHeight;
+      body.style.height = prevBodyHeight;
+      if (root) {
+        root.style.overflow = prevRootOverflow;
+        root.style.height = prevRootHeight;
+        root.style.minHeight = prevRootMinHeight;
+      }
+    };
+  }, [shellRef]);
+}
+
+export function RoomPage() {
+  const navigate = useNavigate();
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const messageTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  useViewportSync(shellRef);
+  const { mode: themeMode, setTheme } = useTheme();
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [canvasOpen, setCanvasOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [replaceCode, setReplaceCode] = useState<string | null>(null);
+  const [replaceStatus, setReplaceStatus] = useState<string | null>(null);
+  const [replaceBusy, setReplaceBusy] = useState(false);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const [replaceCopied, setReplaceCopied] = useState(false);
+  const [knockBusy, setKnockBusy] = useState(false);
+  const [pushStatus, setPushStatus] = useState<PushStatusResult | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushMessage, setPushMessage] = useState<string | null>(null);
+  const [pinFormOpen, setPinFormOpen] = useState(false);
+  const [currentPin, setCurrentPin] = useState("");
+  const [nextPin, setNextPin] = useState("");
+  const [nextPinConfirm, setNextPinConfirm] = useState("");
+  const [lockMessage, setLockMessage] = useState<string | null>(null);
+  const [lockBusy, setLockBusy] = useState(false);
+
+  const {
+    unlocked,
+    biometricAvailable,
+    biometricEnabled,
+    enableBiometric,
+    disableBiometric,
+    changePin,
+  } = useAppLock();
+
+  const {
+    connectionState,
+    restoringSession,
+    error: roomError,
+    clearError,
+    messages,
+    replyTarget,
+    setReplyTarget,
+    clearReplyTarget,
+    strokes,
+    liveStrokes,
+    penColor,
+    penWidth,
+    setPenColor,
+    setPenWidth,
+    setChatVisible,
+    sendMessage,
+    addLocalStroke,
+    sendStroke,
+    sendStrokePreview,
+    undoLastStroke,
+    leaveRoom,
+    knockPeer,
+    getPushStatus,
+    enablePush,
+    disablePush,
+    sendTestPush,
+    sessionId,
+    inviteCode,
+    issueReplaceCode,
+  } = useRoom();
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2800);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!unlocked) {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      setToast(null);
+      setSettingsOpen(false);
+      setReplaceCode(null);
+      setReplaceStatus(null);
+      setReplaceCopied(false);
+      setInviteCopied(false);
+      setPinFormOpen(false);
+      setCurrentPin("");
+      setNextPin("");
+      setNextPinConfirm("");
+      setPushMessage(null);
+      setLockMessage(null);
+    }
+  }, [unlocked]);
+
+  useEffect(() => {
+    setChatVisible(!canvasOpen);
+    return () => setChatVisible(true);
+  }, [canvasOpen, setChatVisible]);
+
+  useEffect(() => {
+    if (roomError && connectionState !== "idle" && connectionState !== "closed") {
+      showToast(roomError);
+      clearError();
+    }
+  }, [roomError, connectionState, clearError]);
+
+  useEffect(() => {
+    if (connectionState === "idle" && !restoringSession) {
+      navigate("/", { replace: true });
+    } else if (connectionState === "closed") {
+      navigate("/closed", { replace: true });
+    }
+  }, [connectionState, restoringSession, navigate]);
+
+  const handleStrokeComplete = async (stroke: Stroke) => {
+    addLocalStroke(stroke);
+    await sendStroke(stroke);
+  };
+
+  const refreshPushStatus = async () => {
+    try {
+      const status = await getPushStatus();
+      setPushStatus(status);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    setPushMessage(null);
+    setLockMessage(null);
+    setPinFormOpen(false);
+    setCurrentPin("");
+    setNextPin("");
+    setNextPinConfirm("");
+    void refreshPushStatus();
+  }, [settingsOpen]);
+
+  const handleToggleBiometric = async () => {
+    setLockBusy(true);
+    setLockMessage(null);
+    try {
+      if (biometricEnabled) {
+        disableBiometric();
+        setLockMessage("生体認証をオフにしました");
+      } else {
+        const ok = await enableBiometric();
+        setLockMessage(
+          ok
+            ? "生体認証を有効にしました"
+            : "生体認証を登録できませんでした（端末のFace ID / Touch ID設定をご確認ください）",
+        );
+      }
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleChangePin = async () => {
+    setLockMessage(null);
+    if (nextPin !== nextPinConfirm) {
+      setLockMessage("新しいPINが一致しません");
+      return;
+    }
+    setLockBusy(true);
+    try {
+      const res = await changePin(currentPin, nextPin);
+      setLockMessage(res.message);
+      if (res.ok) {
+        setCurrentPin("");
+        setNextPin("");
+        setNextPinConfirm("");
+        setPinFormOpen(false);
+      }
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleEnablePush = async () => {
+    setPushBusy(true);
+    setPushMessage(null);
+    try {
+      const res = await enablePush();
+      setPushMessage(res.message);
+      await refreshPushStatus();
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisablePush = async () => {
+    setPushBusy(true);
+    setPushMessage(null);
+    try {
+      const res = await disablePush();
+      setPushMessage(res.message);
+      await refreshPushStatus();
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushBusy(true);
+    setPushMessage(null);
+    try {
+      const res = await sendTestPush();
+      setPushMessage(res.message);
+      await refreshPushStatus();
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleKnock = async () => {
+    if (knockBusy) return;
+    setKnockBusy(true);
+    try {
+      const result = await knockPeer();
+      if (result.sent > 0) {
+        showToast("相手にノックを送りました");
+      } else if (result.reason === "no_peer") {
+        showToast("まだ相手が参加していません");
+      } else if (result.reason === "peer_unsubscribed") {
+        showToast("相手の通知が未登録です（設定から有効にできます）");
+      } else {
+        showToast("通知を送信できませんでした（相手側で再登録をお試しください）");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("Knock cooldown")) {
+        showToast("少し時間を空けてから押してください");
+      } else if (msg.includes("Device not paired")) {
+        showToast("端末が未登録です");
+      } else {
+        showToast("通知を送信できませんでした");
+      }
+    } finally {
+      setKnockBusy(false);
+    }
+  };
+
+  const handleIssueReplace = async (target: "self" | "peer") => {
+    setReplaceBusy(true);
+    setReplaceStatus(null);
+    setReplaceCopied(false);
+    try {
+      const code = await issueReplaceCode(target);
+      setReplaceCode(code);
+      setReplaceStatus(
+        target === "self"
+          ? "新しい端末でこのコードと合言葉を入力（24時間有効）"
+          : "相手の新しい端末でこのコードと合言葉を入力（24時間有効）",
+      );
+    } catch {
+      setReplaceStatus("付け替えコードを発行できませんでした");
+      setReplaceCode(null);
+    } finally {
+      setReplaceBusy(false);
+    }
+  };
+
+  const handleCopyReplace = async () => {
+    if (!replaceCode) return;
+    try {
+      await navigator.clipboard.writeText(replaceCode);
+      setReplaceCopied(true);
+      setTimeout(() => setReplaceCopied(false), 2000);
+    } catch {
+      setReplaceStatus("手動で選択してコピーしてください");
+    }
+  };
+
+  const handleCopyInvite = async () => {
+    if (!inviteCode) return;
+    try {
+      await navigator.clipboard.writeText(inviteCode);
+      setInviteCopied(true);
+      setTimeout(() => setInviteCopied(false), 2000);
+    } catch {
+      showToast("コピーに失敗しました");
+    }
+  };
+
+  const { isOnline, canChat, canvasDisabled, canKnock } =
+    getRoomCapabilities(connectionState, knockBusy);
+
+  const handleReplyToMessage = (msg: ChatMessage) => {
+    setReplyTarget(msg);
+    messageTextareaRef.current?.focus();
+  };
+
+  return (
+    <div ref={shellRef} className={styles.shell}>
+      <div className={styles.layout}>
+        <header className={styles.header}>
+          <div className={styles.headerLeft}>
+            <span
+              className={styles.brandBadge}
+              role="status"
+              aria-live="polite"
+              aria-label={isOnline ? "相手はオンライン" : "相手はオフライン"}
+            >
+              <BrandMark size={23} />
+              <span
+                className={`${styles.presenceDot} ${isOnline ? styles.presenceDotOn : ""}`}
+                aria-hidden="true"
+              />
+            </span>
+            <WispWordmark height={26} />
+          </div>
+
+          <div className={styles.headerActions}>
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={() => void handleKnock()}
+              disabled={!canKnock}
+              aria-label="相手に通知を送る"
+              title="相手に通知を送る"
+            >
+              <BellIcon size={19} />
+            </button>
+            <button
+              type="button"
+              className={`${styles.iconBtn} ${canvasOpen ? styles.iconBtnActive : ""}`}
+              onClick={() => setCanvasOpen((v) => !v)}
+              aria-label={canvasOpen ? "チャットに戻る" : "キャンバスを開く"}
+              title={canvasOpen ? "チャットに戻る" : "キャンバス"}
+            >
+              {canvasOpen ? <MessageIcon size={19} /> : <PenIcon size={18} />}
+            </button>
+            <button
+              type="button"
+              className={`${styles.iconBtn} ${settingsOpen ? styles.iconBtnActive : ""}`}
+              onClick={() => setSettingsOpen(true)}
+              aria-label="設定"
+              title="設定"
+            >
+              <SlidersIcon size={18} />
+            </button>
+          </div>
+        </header>
+
+        {toast && (
+          <div className={styles.toastWrap} role="status" aria-live="polite">
+            <div className={styles.toast}>{toast}</div>
+          </div>
+        )}
+
+        <main className={styles.main}>
+          {inviteCode && (
+            <div className={styles.inviteBanner} role="region" aria-label="招待コード">
+              <div className={styles.inviteBannerHeader}>
+                <span className={styles.inviteBannerTitle}>相手を招待（24時間有効）</span>
+                <button
+                  type="button"
+                  className={styles.inviteCopyBtn}
+                  onClick={() => void handleCopyInvite()}
+                >
+                  {inviteCopied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                  <span>{inviteCopied ? "コピー済み" : "コピー"}</span>
+                </button>
+              </div>
+              <code className={styles.inviteBannerCode}>{inviteCode}</code>
+              <p className={styles.inviteBannerHint}>
+                相手は「ペアリングコードで参加」から入力します。先にメッセージも送れます。
+              </p>
+            </div>
+          )}
+
+          {canvasOpen ? (
+            <div className={styles.canvasPanel}>
+              <DrawingToolbar
+                color={penColor}
+                width={penWidth}
+                onColorChange={setPenColor}
+                onWidthChange={setPenWidth}
+                onUndo={() => void undoLastStroke()}
+              />
+              <DrawingCanvas
+                strokes={strokes}
+                liveStrokes={liveStrokes}
+                color={penColor}
+                width={penWidth}
+                sessionId={sessionId}
+                disabled={canvasDisabled}
+                onStrokePreview={(s) => void sendStrokePreview(s)}
+                onStrokeComplete={(s) => void handleStrokeComplete(s)}
+              />
+            </div>
+          ) : (
+            <>
+              <MessageList messages={messages} onReply={canChat ? handleReplyToMessage : undefined} />
+              <MessageInput
+                onSend={sendMessage}
+                replyTarget={replyTarget}
+                onCancelReply={clearReplyTarget}
+                textareaRef={messageTextareaRef}
+                disabled={!canChat}
+              />
+            </>
+          )}
+        </main>
+
+        {settingsOpen && (
+          <div
+            className={styles.sheetBackdrop}
+            role="presentation"
+            onClick={() => setSettingsOpen(false)}
+          >
+            <div
+              className={styles.sheet}
+              role="dialog"
+              aria-modal="true"
+              aria-label="設定"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className={styles.sheetHeader}>
+                <h2 className={styles.sheetTitle}>設定</h2>
+                <button
+                  type="button"
+                  className={styles.iconBtn}
+                  onClick={() => setSettingsOpen(false)}
+                  aria-label="閉じる"
+                >
+                  <CloseIcon size={18} />
+                </button>
+              </div>
+              <div className={styles.sheetSection}>
+                <p className={styles.sheetLabel}>通知設定</p>
+                {(() => {
+                  const env = getPushEnvironment();
+                  const selfOn = pushStatus?.selfRegistered ?? false;
+                  const peerJoined = pushStatus?.peerJoined ?? false;
+                  const peerOn = pushStatus?.peerRegistered ?? false;
+                  return (
+                    <>
+                      <div className={styles.pushStatusRow}>
+                        <span className={`${styles.pushBadge} ${selfOn ? styles.pushBadgeOn : ""}`}>
+                          自分：{selfOn ? "通知ON" : "未登録"}
+                        </span>
+                        <span className={`${styles.pushBadge} ${peerOn ? styles.pushBadgeOn : ""}`}>
+                          相手：{!peerJoined ? "未参加" : peerOn ? "通知ON" : "未登録"}
+                        </span>
+                      </div>
+                      <p className={styles.sheetDesc}>
+                        ベルを押すと相手に「ノックが届きました」、メッセージ送信時は「メッセージが届きました」とだけ通知されます（本文は表示されません）。
+                      </p>
+                      {env.isIosBrowser && (
+                        <p className={styles.sheetHint}>
+                          iPhone は共有メニュー →「ホーム画面に追加」から開くと通知を受け取れます。
+                        </p>
+                      )}
+                      {env.permission === "denied" && (
+                        <p className={styles.sheetHint}>
+                          ブラウザまたは端末の設定で通知がブロックされています。設定アプリから wisp の通知を許可してください。
+                        </p>
+                      )}
+                      <div className={styles.sheetActions}>
+                        {!selfOn ? (
+                          <Button
+                            fullWidth
+                            disabled={pushBusy}
+                            onClick={() => void handleEnablePush()}
+                          >
+                            {pushBusy ? "登録中..." : "この端末の通知を有効にする"}
+                          </Button>
+                        ) : (
+                          <>
+                            <Button
+                              variant="secondary"
+                              fullWidth
+                              disabled={pushBusy}
+                              onClick={() => void handleTestPush()}
+                            >
+                              {pushBusy ? "送信中..." : "自分にテスト通知を送る"}
+                            </Button>
+                            <div className={styles.sheetActionRow}>
+                              <Button
+                                variant="secondary"
+                                fullWidth
+                                disabled={pushBusy}
+                                onClick={() => void handleEnablePush()}
+                              >
+                                再登録
+                              </Button>
+                              <Button
+                                variant="secondary"
+                                fullWidth
+                                disabled={pushBusy}
+                                onClick={() => void handleDisablePush()}
+                              >
+                                通知オフ
+                              </Button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                      {pushMessage && <p className={styles.sheetHint}>{pushMessage}</p>}
+                    </>
+                  );
+                })()}
+              </div>
+
+              <div className={styles.sheetDivider} />
+
+              <div className={styles.sheetSection}>
+                <p className={styles.sheetLabel}>外観テーマ</p>
+                <div className={styles.themeSegment} role="radiogroup" aria-label="外観テーマ">
+                  {(
+                    [
+                      { value: "system", label: "自動" },
+                      { value: "light", label: "ライト" },
+                      { value: "dark", label: "ダーク" },
+                    ] as { value: ThemeMode; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={themeMode === opt.value}
+                      className={`${styles.themeSegBtn} ${themeMode === opt.value ? styles.themeSegBtnActive : ""}`}
+                      onClick={() => setTheme(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className={styles.sheetDivider} />
+
+              <div className={styles.sheetSection}>
+                <p className={styles.sheetLabel}>セキュリティロック</p>
+                <div className={styles.sheetActions}>
+                  {biometricAvailable && (
+                    <Button
+                      variant="secondary"
+                      fullWidth
+                      disabled={lockBusy}
+                      onClick={() => void handleToggleBiometric()}
+                    >
+                      {biometricEnabled
+                        ? "生体認証（Face ID / Touch ID）をオフにする"
+                        : "生体認証（Face ID / Touch ID）を有効にする"}
+                    </Button>
+                  )}
+                  <Button
+                    variant="secondary"
+                    fullWidth
+                    disabled={lockBusy}
+                    onClick={() => {
+                      setPinFormOpen((v) => !v);
+                      setLockMessage(null);
+                    }}
+                  >
+                    {pinFormOpen ? "PIN変更を閉じる" : "PINを変更する"}
+                  </Button>
+                </div>
+                {pinFormOpen && (
+                  <div className={styles.sheetActions}>
+                    <Input
+                      id="change-current-pin"
+                      label="現在のPIN"
+                      value={currentPin}
+                      onChange={setCurrentPin}
+                      placeholder="••••"
+                      maxLength={8}
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="current-password"
+                    />
+                    <Input
+                      id="change-next-pin"
+                      label="新しいPIN（4〜8桁）"
+                      value={nextPin}
+                      onChange={setNextPin}
+                      placeholder="••••"
+                      maxLength={8}
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="new-password"
+                    />
+                    <Input
+                      id="change-next-pin-confirm"
+                      label="新しいPIN（確認）"
+                      value={nextPinConfirm}
+                      onChange={setNextPinConfirm}
+                      placeholder="••••"
+                      maxLength={8}
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="new-password"
+                    />
+                    <Button
+                      fullWidth
+                      disabled={lockBusy || currentPin.length < 4 || nextPin.length < 4}
+                      onClick={() => void handleChangePin()}
+                    >
+                      {lockBusy ? "変更中..." : "PINを更新する"}
+                    </Button>
+                  </div>
+                )}
+                {lockMessage && <p className={styles.sheetHint}>{lockMessage}</p>}
+              </div>
+
+              <div className={styles.sheetDivider} />
+
+              <div className={styles.sheetSection}>
+                <p className={styles.sheetLabel}>端末の付け替え</p>
+                <p className={styles.sheetDesc}>
+                  機種変更などで別の端末へ引き継ぐときにコードを発行します。
+                </p>
+                <div className={styles.sheetActions}>
+                  <Button
+                    variant="secondary"
+                    fullWidth
+                    disabled={replaceBusy}
+                    onClick={() => void handleIssueReplace("self")}
+                  >
+                    自分の端末を付け替え
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    fullWidth
+                    disabled={replaceBusy}
+                    onClick={() => void handleIssueReplace("peer")}
+                  >
+                    相手の端末を付け替え
+                  </Button>
+                </div>
+                {replaceCode && (
+                  <div className={styles.replaceResult}>
+                    <code className={styles.replaceCode}>{replaceCode}</code>
+                    <Button
+                      variant="secondary"
+                      fullWidth
+                      onClick={() => void handleCopyReplace()}
+                    >
+                      {replaceCopied ? "コピーしました" : "コードをコピー"}
+                    </Button>
+                  </div>
+                )}
+                {replaceStatus && <p className={styles.sheetHint}>{replaceStatus}</p>}
+              </div>
+
+              <div className={styles.sheetDivider} />
+
+              <Button
+                variant="danger"
+                fullWidth
+                onClick={() => {
+                  setSettingsOpen(false);
+                  leaveRoom();
+                }}
+              >
+                チャットから出る
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

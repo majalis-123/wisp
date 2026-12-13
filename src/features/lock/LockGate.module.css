@@ -1,0 +1,28 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 16px;
+  padding-top: calc(20px + var(--safe-top));
+  padding-bottom: calc(20px + var(--safe-bottom));
+  background: var(--page-bg);
+  background-size: var(--page-bg-size);
+  background-position: var(--page-bg-pos);
+}
+
+.lockCard {
+  text-align: center;
+  width: 100%;
+  max-width: 396px;
+}
+
+.hiddenApp {
+  visibility: hidden;
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}

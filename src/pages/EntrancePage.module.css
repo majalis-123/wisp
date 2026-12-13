@@ -1,0 +1,33 @@
+.card {
+  text-align: center;
+}
+
+.header {
+  margin-bottom: 20px;
+}
+
+.logo {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 10px;
+  border-radius: 20px;
+  background: var(--brand-gradient);
+  box-shadow: var(--brand-shadow);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.title {
+  margin: 0 0 4px;
+  line-height: 1;
+  display: flex;
+  justify-content: center;
+}
+
+.subtitle {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin: 0;
+}

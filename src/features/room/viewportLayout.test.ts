@@ -1,0 +1,188 @@
+import { describe, it, expect } from "vitest";
+import {
+  computeViewportLayout,
+  createInitialViewportState,
+  isEditableElement,
+} from "./viewportLayout";
+
+describe("viewportLayout", () => {
+  it("detects iOS keyboard open and pins shell to visualViewport rect", () => {
+    const initial = createInitialViewportState(844, 390, 844, 390);
+    const res = computeViewportLayout(
+      {
+        innerHeight: 844,
+        innerWidth: 390,
+        vvHeight: 508,
+        vvWidth: 390,
+        vvOffsetTop: 24.4,
+        inputFocused: true,
+        hasVisualViewport: true,
+      },
+      initial,
+    );
+
+    expect(res.keyboardOpen).toBe(true);
+    expect(res.pinViewport).toBe(true);
+    expect(res.top).toBe(24);
+    expect(res.height).toBe(508);
+    // Baseline stays preserved while input is focused.
+    expect(res.nextState.baselineHeight).toBe(844);
+  });
+
+  it("detects Android Chrome interactive-widget=resizes-content keyboard open via baselineHeight", () => {
+    const initial = createInitialViewportState(800, 393, 800, 393);
+
+    // On Android with resizes-content, innerHeight and vvHeight both shrink together.
+    const opened = computeViewportLayout(
+      {
+        innerHeight: 460,
+        innerWidth: 393,
+        vvHeight: 460,
+        vvWidth: 393,
+        vvOffsetTop: 0,
+        inputFocused: true,
+        hasVisualViewport: true,
+      },
+      initial,
+    );
+
+    expect(opened.keyboardOpen).toBe(true);
+    expect(opened.pinViewport).toBe(true);
+    expect(opened.top).toBe(0);
+    expect(opened.height).toBe(460);
+    expect(opened.nextState.baselineHeight).toBe(800);
+
+    // User dismisses keyboard via Android back button while textarea still holds focus.
+    const dismissedWhileFocused = computeViewportLayout(
+      {
+        innerHeight: 800,
+        innerWidth: 393,
+        vvHeight: 800,
+        vvWidth: 393,
+        vvOffsetTop: 0,
+        inputFocused: true,
+        hasVisualViewport: true,
+      },
+      opened.nextState,
+    );
+
+    expect(dismissedWhileFocused.keyboardOpen).toBe(false);
+    expect(dismissedWhileFocused.pinViewport).toBe(false);
+  });
+
+  it("unpins viewport when keyboard is closed, offsetTop is 0, and height delta <= 2px", () => {
+    const initial = createInitialViewportState(844, 390, 844, 390);
+    const res = computeViewportLayout(
+      {
+        innerHeight: 844,
+        innerWidth: 390,
+        vvHeight: 843,
+        vvWidth: 390,
+        vvOffsetTop: 0.2,
+        inputFocused: false,
+        hasVisualViewport: true,
+      },
+      initial,
+    );
+
+    expect(res.keyboardOpen).toBe(false);
+    expect(res.pinViewport).toBe(false);
+  });
+
+  it("pins viewport whenever vv.offsetTop > 0 or height delta > 2px even if below keyboard threshold", () => {
+    const initial = createInitialViewportState(844, 390, 844, 390);
+
+    const shifted = computeViewportLayout(
+      {
+        innerHeight: 844,
+        innerWidth: 390,
+        vvHeight: 844,
+        vvWidth: 390,
+        vvOffsetTop: 18,
+        inputFocused: false,
+        hasVisualViewport: true,
+      },
+      initial,
+    );
+    expect(shifted.keyboardOpen).toBe(false);
+    expect(shifted.pinViewport).toBe(true);
+    expect(shifted.top).toBe(18);
+    expect(shifted.height).toBe(844);
+
+    const slightResize = computeViewportLayout(
+      {
+        innerHeight: 844,
+        innerWidth: 390,
+        vvHeight: 800,
+        vvWidth: 390,
+        vvOffsetTop: 0,
+        inputFocused: false,
+        hasVisualViewport: true,
+      },
+      initial,
+    );
+    expect(slightResize.keyboardOpen).toBe(false);
+    expect(slightResize.pinViewport).toBe(true);
+    expect(slightResize.height).toBe(800);
+  });
+
+  it("resets baselineHeight on orientation change so landscape is not mistaken for keyboard", () => {
+    const portrait = createInitialViewportState(844, 390, 844, 390);
+    const landscape = computeViewportLayout(
+      {
+        innerHeight: 390,
+        innerWidth: 844,
+        vvHeight: 390,
+        vvWidth: 844,
+        vvOffsetTop: 0,
+        inputFocused: true,
+        hasVisualViewport: true,
+      },
+      portrait,
+    );
+
+    expect(landscape.keyboardOpen).toBe(false);
+    expect(landscape.pinViewport).toBe(false);
+    expect(landscape.nextState.baselineHeight).toBe(390);
+    expect(landscape.nextState.lastWidth).toBe(844);
+  });
+
+  it("updates baselineHeight when unfocused viewport shrinks on desktop resize", () => {
+    const initial = createInitialViewportState(900, 1200, 900, 1200);
+    const resized = computeViewportLayout(
+      {
+        innerHeight: 650,
+        innerWidth: 1200,
+        vvHeight: 650,
+        vvWidth: 1200,
+        vvOffsetTop: 0,
+        inputFocused: false,
+        hasVisualViewport: true,
+      },
+      initial,
+    );
+
+    expect(resized.keyboardOpen).toBe(false);
+    expect(resized.nextState.baselineHeight).toBe(650);
+  });
+
+  it("identifies editable elements accurately", () => {
+    expect(isEditableElement(null)).toBe(false);
+    expect(isEditableElement({ tagName: "TEXTAREA" } as unknown as EventTarget)).toBe(true);
+    expect(
+      isEditableElement({ tagName: "INPUT", type: "text" } as unknown as EventTarget),
+    ).toBe(true);
+    expect(
+      isEditableElement({ tagName: "INPUT", type: "password" } as unknown as EventTarget),
+    ).toBe(true);
+    expect(
+      isEditableElement({ tagName: "INPUT", type: "checkbox" } as unknown as EventTarget),
+    ).toBe(false);
+    expect(
+      isEditableElement({ tagName: "BUTTON" } as unknown as EventTarget),
+    ).toBe(false);
+    expect(
+      isEditableElement({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget),
+    ).toBe(true);
+  });
+});
