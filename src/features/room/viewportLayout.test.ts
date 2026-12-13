@@ -3,6 +3,7 @@ import {
   computeViewportLayout,
   createInitialViewportState,
   isEditableElement,
+  isStandaloneViewportShort,
 } from "./viewportLayout";
 
 describe("viewportLayout", () => {
@@ -184,5 +185,51 @@ describe("viewportLayout", () => {
     expect(
       isEditableElement({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget),
     ).toBe(true);
+  });
+
+  it("detects short iOS standalone portrait viewport and clears once full height is reached", () => {
+    expect(
+      isStandaloneViewportShort({
+        isStandalone: true,
+        keyboardOpen: false,
+        screenWidth: 430,
+        screenHeight: 932,
+        innerWidth: 430,
+        innerHeight: 873,
+      }),
+    ).toBe(true);
+
+    expect(
+      isStandaloneViewportShort({
+        isStandalone: true,
+        keyboardOpen: false,
+        screenWidth: 430,
+        screenHeight: 932,
+        innerWidth: 430,
+        innerHeight: 932,
+      }),
+    ).toBe(false);
+
+    expect(
+      isStandaloneViewportShort({
+        isStandalone: false,
+        keyboardOpen: false,
+        screenWidth: 430,
+        screenHeight: 932,
+        innerWidth: 430,
+        innerHeight: 873,
+      }),
+    ).toBe(false);
+
+    expect(
+      isStandaloneViewportShort({
+        isStandalone: true,
+        keyboardOpen: true,
+        screenWidth: 430,
+        screenHeight: 932,
+        innerWidth: 430,
+        innerHeight: 873,
+      }),
+    ).toBe(false);
   });
 });

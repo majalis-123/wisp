@@ -24,6 +24,7 @@ import {
   computeViewportLayout,
   createInitialViewportState,
   isEditableElement,
+  isStandaloneViewportShort,
 } from "@/features/room/viewportLayout";
 import { getPushEnvironment } from "@/features/push/pushClient";
 import type { PushStatusResult } from "@/features/pair/pairApi";
@@ -34,35 +35,29 @@ import styles from "./RoomPage.module.css";
 const FOCUS_IN_SYNC_DELAYS_MS = [60, 180, 350, 550];
 const FOCUS_OUT_SYNC_DELAYS_MS = [100, 300];
 const ORIENTATION_SYNC_DELAYS_MS = [120, 300];
+const LAUNCH_SYNC_DELAYS_MS = [500, 1100];
+
+function detectStandaloneMode(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    window.matchMedia?.("(display-mode: standalone)").matches === true ||
+    window.matchMedia?.("(display-mode: fullscreen)").matches === true ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true
+  );
+}
 
 function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
   useEffect(() => {
     const html = document.documentElement;
-    const body = document.body;
-    const root = document.getElementById("root");
-    const prevHtmlOverflow = html.style.overflow;
-    const prevBodyOverflow = body.style.overflow;
-    const prevHtmlHeight = html.style.height;
-    const prevBodyHeight = body.style.height;
-    const prevRootOverflow = root?.style.overflow ?? "";
-    const prevRootHeight = root?.style.height ?? "";
-    const prevRootMinHeight = root?.style.minHeight ?? "";
+    html.dataset.roomActive = "true";
 
-    html.style.overflow = "hidden";
-    body.style.overflow = "hidden";
-    html.style.height = "100%";
-    body.style.height = "100%";
-    if (root) {
-      root.style.overflow = "hidden";
-      root.style.height = "100%";
-      root.style.minHeight = "0";
-    }
-
+    const isStandalone = detectStandaloneMode();
     const vv = window.visualViewport;
     let rafId: number | null = null;
     const focusInTimers = new Set<ReturnType<typeof setTimeout>>();
     const focusOutTimers = new Set<ReturnType<typeof setTimeout>>();
     const orientationTimers = new Set<ReturnType<typeof setTimeout>>();
+    const launchTimers = new Set<ReturnType<typeof setTimeout>>();
 
     let trackerState = createInitialViewportState(
       window.innerHeight,
@@ -71,6 +66,7 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
       vv?.width,
     );
     let lastKeyboardOpen: boolean | null = null;
+    let lastStandaloneShort: boolean | null = null;
     let lastPinned: boolean | null = null;
     let lastHeight = -1;
     let lastTop = -1;
@@ -106,18 +102,27 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
         lastKeyboardOpen = result.keyboardOpen;
       }
 
+      const standaloneShort = isStandaloneViewportShort({
+        isStandalone,
+        keyboardOpen: result.keyboardOpen,
+        screenWidth: window.screen?.width ?? 0,
+        screenHeight: window.screen?.height ?? 0,
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      });
+      if (standaloneShort !== lastStandaloneShort) {
+        el.dataset.standaloneShort = standaloneShort ? "true" : "false";
+        lastStandaloneShort = standaloneShort;
+      }
+
       if (!result.pinViewport) {
-        const vv = window.visualViewport;
-        const cover = Math.round(
-          Math.max(window.innerHeight, (vv?.offsetTop ?? 0) + (vv?.height ?? 0)),
-        );
-        if (lastPinned !== false || lastHeight !== cover || lastTop !== 0) {
-          el.style.top = "0px";
-          el.style.bottom = "auto";
-          el.style.height = `${cover}px`;
+        if (lastPinned !== false || lastHeight !== -1 || lastTop !== -1) {
+          el.style.top = "";
+          el.style.height = "";
+          el.style.bottom = "";
           lastPinned = false;
-          lastHeight = cover;
-          lastTop = 0;
+          lastHeight = -1;
+          lastTop = -1;
         }
         return;
       }
@@ -211,6 +216,15 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
     };
 
     apply();
+    if (isStandalone) {
+      for (const delay of LAUNCH_SYNC_DELAYS_MS) {
+        const timerId = setTimeout(() => {
+          launchTimers.delete(timerId);
+          apply();
+        }, delay);
+        launchTimers.add(timerId);
+      }
+    }
     vv?.addEventListener("resize", scheduleSync);
     vv?.addEventListener("scroll", scheduleScroll);
     window.addEventListener("resize", scheduleSync);
@@ -223,21 +237,14 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
       clearTimerSet(focusInTimers);
       clearTimerSet(focusOutTimers);
       clearTimerSet(orientationTimers);
+      clearTimerSet(launchTimers);
       vv?.removeEventListener("resize", scheduleSync);
       vv?.removeEventListener("scroll", scheduleScroll);
       window.removeEventListener("resize", scheduleSync);
       window.removeEventListener("orientationchange", handleOrientationChange);
       document.removeEventListener("focusin", handleFocusIn);
       document.removeEventListener("focusout", handleFocusOut);
-      html.style.overflow = prevHtmlOverflow;
-      body.style.overflow = prevBodyOverflow;
-      html.style.height = prevHtmlHeight;
-      body.style.height = prevBodyHeight;
-      if (root) {
-        root.style.overflow = prevRootOverflow;
-        root.style.height = prevRootHeight;
-        root.style.minHeight = prevRootMinHeight;
-      }
+      delete html.dataset.roomActive;
     };
   }, [shellRef]);
 }

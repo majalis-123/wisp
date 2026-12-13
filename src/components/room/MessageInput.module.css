@@ -10,7 +10,8 @@
   gap: 6px;
 }
 
-:global([data-keyboard-open="true"]) .container {
+:global([data-keyboard-open="true"]) .container,
+:global([data-standalone-short="true"]) .container {
   padding-bottom: 8px;
 }
 

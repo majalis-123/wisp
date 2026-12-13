@@ -67,6 +67,29 @@ export function createInitialViewportState(
   };
 }
 
+export type StandaloneShortMetrics = {
+  isStandalone: boolean;
+  keyboardOpen: boolean;
+  screenWidth: number;
+  screenHeight: number;
+  innerWidth: number;
+  innerHeight: number;
+};
+
+/**
+ * Detects the iOS standalone PWA bug where WebKit reports innerHeight shorter
+ * than screen.height by the top status-bar inset (~47-62pt) in portrait mode.
+ * While that deficit exists, the bottom of the fixed shell is already above the
+ * home indicator, so adding safe-area-inset-bottom again creates double space.
+ */
+export function isStandaloneViewportShort(m: StandaloneShortMetrics): boolean {
+  if (!m.isStandalone || m.keyboardOpen) return false;
+  if (m.screenHeight <= m.screenWidth) return false;
+  if (Math.abs(m.screenWidth - m.innerWidth) > VIEWPORT_EPSILON_PX) return false;
+  const deficit = m.screenHeight - m.innerHeight;
+  return deficit >= 40 && deficit <= 100;
+}
+
 export function computeViewportLayout(
   metrics: ViewportMetrics,
   state: ViewportTrackerState,

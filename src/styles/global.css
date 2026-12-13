@@ -9,7 +9,7 @@
   --bg: #f5f7ff;
   --html-bg: #eef2ff;
   --bg-sidebar: rgba(255, 255, 255, 0.9);
-  --composer-bg: rgba(255, 255, 255, 0.96);
+  --composer-bg: #ffffff;
   --bg-elevated: #ffffff;
   --bg-input: #f2f5fc;
   --surface: #edf1fb;
@@ -123,7 +123,7 @@
   --bg: #12162b;
   --html-bg: #12162b;
   --bg-sidebar: rgba(20, 25, 48, 0.84);
-  --composer-bg: rgba(20, 25, 48, 0.96);
+  --composer-bg: #141930;
   --bg-elevated: #181d36;
   --bg-input: rgba(255, 255, 255, 0.08);
   --surface: rgba(255, 255, 255, 0.09);
@@ -229,7 +229,7 @@
     --bg: #12162b;
     --html-bg: #12162b;
     --bg-sidebar: rgba(20, 25, 48, 0.84);
-    --composer-bg: rgba(20, 25, 48, 0.96);
+    --composer-bg: #141930;
     --bg-elevated: #181d36;
     --bg-input: rgba(255, 255, 255, 0.08);
     --surface: rgba(255, 255, 255, 0.09);
@@ -363,6 +363,38 @@ body {
   min-height: 100dvh;
   width: 100%;
   overflow-x: hidden;
+}
+
+html[data-room-active="true"],
+html[data-room-active="true"] body {
+  overflow: hidden;
+  height: 100%;
+  background: var(--composer-bg);
+}
+
+html[data-room-active="true"] #root {
+  overflow: hidden;
+  height: 100%;
+  min-height: 0;
+}
+
+/* iOS standalone PWA with viewport-fit=cover + black-translucent starts one
+   status-bar height short when root is 100% / 100dvh. Sizing html/body to
+   100vh in standalone mode lets WebKit grow the viewport to full screen. */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html,
+  body {
+    height: 100vh;
+  }
+
+  #root {
+    min-height: 100vh;
+  }
+
+  html[data-room-active="true"],
+  html[data-room-active="true"] body {
+    height: 100vh;
+  }
 }
 
 button,
