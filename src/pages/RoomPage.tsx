@@ -107,13 +107,17 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
       }
 
       if (!result.pinViewport) {
-        if (lastPinned !== false || lastHeight !== -1 || lastTop !== -1) {
-          el.style.top = "";
-          el.style.height = "";
-          el.style.bottom = "";
+        const vv = window.visualViewport;
+        const cover = Math.round(
+          Math.max(window.innerHeight, (vv?.offsetTop ?? 0) + (vv?.height ?? 0)),
+        );
+        if (lastPinned !== false || lastHeight !== cover || lastTop !== 0) {
+          el.style.top = "0px";
+          el.style.bottom = "auto";
+          el.style.height = `${cover}px`;
           lastPinned = false;
-          lastHeight = -1;
-          lastTop = -1;
+          lastHeight = cover;
+          lastTop = 0;
         }
         return;
       }

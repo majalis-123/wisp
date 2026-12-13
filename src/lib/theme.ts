@@ -4,6 +4,17 @@ export type ThemeMode = "system" | "light" | "dark";
 
 const STORAGE_KEY = "wisp_theme";
 const THEME_EVENT = "wisp:theme-change";
+const THEME_COLOR = { light: "#ffffff", dark: "#141930" } as const;
+
+function paintThemeColor(mode: ThemeMode): void {
+  const dark =
+    mode === "system"
+      ? window.matchMedia?.("(prefers-color-scheme: dark)").matches === true
+      : mode === "dark";
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", dark ? THEME_COLOR.dark : THEME_COLOR.light);
+}
 
 function readStoredTheme(): ThemeMode {
   try {
@@ -22,6 +33,7 @@ export function applyTheme(mode: ThemeMode): void {
   } else {
     root.setAttribute("data-theme", mode);
   }
+  paintThemeColor(mode);
 }
 
 export function initTheme(): void {
@@ -52,7 +64,12 @@ export function useTheme() {
 
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
-    const onMq = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    const onMq = (e: MediaQueryListEvent) => {
+      setSystemDark(e.matches);
+      if (!document.documentElement.hasAttribute("data-theme")) {
+        paintThemeColor("system");
+      }
+    };
     mq?.addEventListener("change", onMq);
 
     const onTheme = (e: Event) => {

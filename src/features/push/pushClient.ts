@@ -122,7 +122,11 @@ export async function ensurePushSubscription(): Promise<PushSubscriptionJSON | n
 
     if (existing) {
       const existingKey = existing.options?.applicationServerKey;
-      if (keyBuffersEqual(existingKey, applicationServerKey)) {
+      // iOS often omits applicationServerKey. Treating that as a mismatch
+      // unsubscribes a working push subscription outside a user gesture, and
+      // the replacement subscribe then fails. Keep it unless the key is
+      // present and actually different.
+      if (!existingKey || keyBuffersEqual(existingKey, applicationServerKey)) {
         return subscriptionToJSON(existing);
       }
       await existing.unsubscribe();

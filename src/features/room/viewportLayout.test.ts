@@ -89,7 +89,7 @@ describe("viewportLayout", () => {
     expect(res.pinViewport).toBe(false);
   });
 
-  it("pins when the visual viewport is shifted, and stays full-screen when only the height differs", () => {
+  it("stays full-screen when the visual viewport is shifted or only the height differs", () => {
     const initial = createInitialViewportState(844, 390, 844, 390);
 
     const shifted = computeViewportLayout(
@@ -105,7 +105,7 @@ describe("viewportLayout", () => {
       initial,
     );
     expect(shifted.keyboardOpen).toBe(false);
-    expect(shifted.pinViewport).toBe(true);
+    expect(shifted.pinViewport).toBe(false);
     expect(shifted.top).toBe(18);
     expect(shifted.height).toBe(844);
 

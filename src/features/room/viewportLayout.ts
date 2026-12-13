@@ -108,8 +108,10 @@ export function computeViewportLayout(
   const keyboardOpen =
     iosDelta > KEYBOARD_THRESHOLD_PX || androidDelta > KEYBOARD_THRESHOLD_PX;
 
-  const pinViewport =
-    metrics.hasVisualViewport && (keyboardOpen || roundedTop > 0);
+  // Pin only while the keyboard is open. A non-zero offsetTop with the
+  // keyboard closed (iOS toolbar / visual viewport shift) must not shrink the
+  // shell, or the page background shows as a band under the composer.
+  const pinViewport = metrics.hasVisualViewport && keyboardOpen;
 
   return {
     keyboardOpen,
