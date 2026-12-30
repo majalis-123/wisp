@@ -18,7 +18,9 @@ type RawLinkPreviewApiResponse = {
   } | null;
 };
 
-const PREVIEW_REQUEST_TIMEOUT_MS = 2800;
+// Worker budget is 4.5s; leave extra room for mobile RTT and large preview JSON
+// (Instagram thumbnails can be ~1 MB before client-side compression).
+const PREVIEW_REQUEST_TIMEOUT_MS = 8000;
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {

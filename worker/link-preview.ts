@@ -1,10 +1,15 @@
 import { readBytesWithLimit } from "./validation";
 
-const MAX_HTML_BYTES = 128 * 1024;
+const MAX_HTML_BYTES = 256 * 1024;
 const MAX_IMAGE_BYTES = 1024 * 1024;
 const MAX_REDIRECTS = 3;
-const FETCH_TIMEOUT_MS = 2500;
-const TOTAL_PREVIEW_TIMEOUT_MS = 3200;
+const FETCH_TIMEOUT_MS = 3500;
+const TOTAL_PREVIEW_TIMEOUT_MS = 4500;
+
+// Many social sites (YouTube, X, Instagram, TikTok) only emit early OGP tags
+// for well-known link-preview crawlers. A custom UA often delays or omits them.
+const LINK_PREVIEW_USER_AGENT =
+  "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
 
 const MAX_TITLE_LEN = 160;
 const MAX_DESC_LEN = 240;
@@ -146,7 +151,9 @@ export type ParsedOgp = {
 
 export function parseOgpFromHtml(html: string, baseUrl: string): ParsedOgp {
   const headEnd = html.search(/<\/head>/i);
-  const section = headEnd !== -1 ? html.slice(0, headEnd + 7) : html.slice(0, 64 * 1024);
+  // If </head> is missing (large SPA heads such as YouTube), parse the fetched
+  // prefix instead of truncating to 64 KB and dropping late-but-still-buffered tags.
+  const section = headEnd !== -1 ? html.slice(0, headEnd + 7) : html;
 
   const metaMap = new Map<string, string>();
   const metaRegex = /<meta\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi;
@@ -278,7 +285,7 @@ async function fetchWithSafeRedirects(
         headers: {
           Accept: accept,
           "Accept-Language": "ja,en;q=0.8",
-          "User-Agent": "Mozilla/5.0 (compatible; WispLinkPreview/1.0)",
+          "User-Agent": LINK_PREVIEW_USER_AGENT,
         },
       });
     } catch {

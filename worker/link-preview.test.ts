@@ -80,6 +80,21 @@ describe("worker link-preview SSRF and OGP parsing", () => {
     expect(ogp.description).toBe('Score 3 > 1 &quot;ok&quot;');
   });
 
+  it("parses OGP tags beyond 64 KB when </head> is missing from the fetched prefix", () => {
+    const padding = "<!-- pad -->".repeat(6000);
+    const html = `<html><head>${padding}
+      <meta property="og:title" content="Late Social Title" />
+      <meta property="og:description" content="Found after 64KB" />
+      <meta property="og:image" content="https://cdn.example.com/og.jpg" />
+    `;
+
+    expect(html.length).toBeGreaterThan(64 * 1024);
+    const ogp = parseOgpFromHtml(html, "https://example.com/watch");
+    expect(ogp.title).toBe("Late Social Title");
+    expect(ogp.description).toBe("Found after 64KB");
+    expect(ogp.imageUrl).toBe("https://cdn.example.com/og.jpg");
+  });
+
   it("blocks redirects to unsafe private hosts during fetchLinkPreview", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(null, {
@@ -94,6 +109,9 @@ describe("worker link-preview SSRF and OGP parsing", () => {
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       const [, init] = fetchSpy.mock.calls[0];
       expect(init?.redirect).toBe("manual");
+      expect((init?.headers as Record<string, string>)["User-Agent"]).toContain(
+        "facebookexternalhit/1.1",
+      );
     } finally {
       fetchSpy.mockRestore();
     }
