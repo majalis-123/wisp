@@ -5,7 +5,7 @@ import {
   encryptAsyncMessagePayload,
   encryptAsyncText,
 } from "./asyncMessage";
-import type { WirePhotoMeta, WireReplyReference } from "@/types/protocol";
+import type { WireLinkPreview, WirePhotoMeta, WireReplyReference } from "@/types/protocol";
 
 async function generateTestKey(): Promise<CryptoKey> {
   return crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, [
@@ -110,5 +110,30 @@ describe("asyncMessage crypto", () => {
     expect(await decryptAsyncMessagePayload(key, enc, ROOM, "m-2", SENDER)).toBeNull();
     expect(await decryptAsyncMessagePayload(key, enc, ROOM, "m-1", "other_sender_123456")).toBeNull();
     expect(await decryptAsyncMessagePayload(key, enc, "other_room_123456789012", "m-1", SENDER)).toBeNull();
+  });
+
+  it("round-trips structured linkPreview payloads inside E2EE ciphertext", async () => {
+    const key = await generateTestKey();
+    const preview: WireLinkPreview = {
+      url: "https://example.com/posts/1",
+      title: "Example Post",
+      description: "Encrypted link card",
+      siteName: "Example",
+      imageDataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+    };
+    const enc = await encryptAsyncMessagePayload(
+      key,
+      { text: "みてみて https://example.com/posts/1", linkPreview: preview },
+      ROOM,
+      "m-link",
+      SENDER,
+    );
+
+    const dec = await decryptAsyncMessagePayload(key, enc, ROOM, "m-link", SENDER);
+    expect(dec).toEqual({
+      type: "message",
+      text: "みてみて https://example.com/posts/1",
+      linkPreview: preview,
+    });
   });
 });

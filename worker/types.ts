@@ -1,7 +1,7 @@
 export const PROTOCOL_VERSION = 1 as const;
 
 export const MAX_FRAME_BYTES = 64 * 1024;
-export const MAX_MESSAGE_LENGTH = 200;
+export const MAX_MESSAGE_LENGTH = 1000;
 export const MAX_STROKE_POINTS = 150;
 export const MAX_EVENTS_PER_SECOND = 20;
 

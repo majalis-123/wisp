@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   isValidReceivedMessage,
   isValidReceivedStroke,
+  isValidWireLinkPreview,
   isValidWirePhotoMeta,
   isValidWireReplyReference,
   validateMessage,
@@ -13,15 +14,43 @@ describe("received payload validation", () => {
     expect(isValidReceivedMessage("")).toBe(false);
     expect(isValidReceivedMessage("", true)).toBe(true);
     expect(isValidReceivedMessage("caption", true)).toBe(true);
-    expect(isValidReceivedMessage("x".repeat(201))).toBe(false);
-    expect(isValidReceivedMessage("x".repeat(201), true)).toBe(false);
+    expect(isValidReceivedMessage("x".repeat(1000))).toBe(true);
+    expect(isValidReceivedMessage("x".repeat(1001))).toBe(false);
+    expect(isValidReceivedMessage("x".repeat(1001), true)).toBe(false);
   });
 
   it("validates outgoing messages with optional photo", () => {
     expect(validateMessage("hello")).toBeNull();
     expect(validateMessage("   ")).not.toBeNull();
     expect(validateMessage("   ", true)).toBeNull();
-    expect(validateMessage("x".repeat(201), true)).not.toBeNull();
+    expect(validateMessage("x".repeat(1000))).toBeNull();
+    expect(validateMessage("x".repeat(1001), true)).not.toBeNull();
+  });
+
+  it("validates wire link previews and rejects unsafe URLs or SVG data URLs", () => {
+    const valid = {
+      url: "https://example.com/article",
+      title: "Sample Article",
+      description: "Summary text",
+      siteName: "Example",
+      imageDataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+    };
+    expect(isValidWireLinkPreview(valid)).toBe(true);
+    expect(isValidWireLinkPreview({ url: "https://example.com", title: "Minimal" })).toBe(true);
+    expect(isValidWireLinkPreview({ ...valid, url: "javascript:alert(1)" })).toBe(false);
+    expect(
+      isValidWireLinkPreview({
+        ...valid,
+        imageDataUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+      }),
+    ).toBe(false);
+    expect(
+      isValidWireLinkPreview({
+        ...valid,
+        imageDataUrl: `data:image/jpeg;base64,${"A".repeat(40_000)}`,
+      }),
+    ).toBe(false);
+    expect(isValidWireLinkPreview({ ...valid, title: "" })).toBe(false);
   });
 
   it("validates wire reply references", () => {

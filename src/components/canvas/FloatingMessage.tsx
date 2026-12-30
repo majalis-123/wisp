@@ -5,7 +5,8 @@ import {
   evaluateSwipeMove,
   type SwipeDirectionLock,
 } from "@/features/room/replyHelpers";
-import { CloseIcon, PhotoIcon, ReplyIcon } from "@/components/ui/Icons";
+import { formatLinkHost, parseMessageSegments } from "@/features/room/linkHelpers";
+import { CloseIcon, ExternalLinkIcon, PhotoIcon, ReplyIcon } from "@/components/ui/Icons";
 import styles from "./FloatingMessage.module.css";
 
 function formatTime(ts: number): string {
@@ -163,8 +164,10 @@ function SwipeableMessageRow({
   const swipeProgress = Math.min(1, absOffset / (SWIPE_TRIGGER_PX * 0.85));
   const indicatorSide = offsetX < 0 ? "right" : "left";
 
-  const isPhotoOnly = Boolean(msg.photo) && !msg.text && !msg.replyTo;
+  const isPhotoOnly = Boolean(msg.photo) && !msg.text && !msg.replyTo && !msg.linkPreview;
   const photo = msg.photo;
+  const linkPreview = msg.linkPreview;
+  const textSegments = msg.text.length > 0 ? parseMessageSegments(msg.text) : [];
 
   return (
     <div
@@ -278,7 +281,61 @@ function SwipeableMessageRow({
             </div>
           )}
 
-          {msg.text.length > 0 && <p className={styles.text}>{msg.text}</p>}
+          {textSegments.length > 0 && (
+            <p className={styles.text}>
+              {textSegments.map((seg, idx) =>
+                seg.type === "link" ? (
+                  <a
+                    key={idx}
+                    href={seg.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`${styles.inlineLink} ${
+                      msg.isOwn ? styles.inlineLinkOwn : styles.inlineLinkOther
+                    }`}
+                  >
+                    {seg.value}
+                  </a>
+                ) : (
+                  <span key={idx}>{seg.value}</span>
+                ),
+              )}
+            </p>
+          )}
+
+          {linkPreview && (
+            <a
+              href={linkPreview.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${styles.linkCard} ${
+                msg.isOwn ? styles.linkCardOwn : styles.linkCardOther
+              }`}
+            >
+              {linkPreview.imageDataUrl && (
+                <div className={styles.linkCardMedia}>
+                  <img
+                    src={linkPreview.imageDataUrl}
+                    alt=""
+                    className={styles.linkCardImg}
+                    decoding="async"
+                  />
+                </div>
+              )}
+              <div className={styles.linkCardBody}>
+                <span className={styles.linkCardSite}>
+                  <span className={styles.linkCardSiteText}>
+                    {linkPreview.siteName || formatLinkHost(linkPreview.url)}
+                  </span>
+                  <ExternalLinkIcon size={11} className={styles.linkCardSiteIcon} />
+                </span>
+                <span className={styles.linkCardTitle}>{linkPreview.title}</span>
+                {linkPreview.description && (
+                  <span className={styles.linkCardDesc}>{linkPreview.description}</span>
+                )}
+              </div>
+            </a>
+          )}
         </div>
 
         {!msg.isOwn && (

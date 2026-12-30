@@ -16,6 +16,7 @@ import type {
   ConnectionState,
   SessionCredentials,
   Stroke,
+  WireLinkPreview,
   WirePhotoMeta,
 } from "@/types/protocol";
 import { RoomClient } from "@/features/room/roomClient";
@@ -29,6 +30,8 @@ import {
   buildWireReplyReference,
   resolveReplyReference,
 } from "@/features/room/replyHelpers";
+import { extractFirstLinkUrl } from "@/features/room/linkHelpers";
+import { fetchWireLinkPreview } from "@/features/room/linkPreviewClient";
 import {
   ackEncryptedMessages,
   createPairingSession,
@@ -71,6 +74,7 @@ import { generateId } from "@/lib/random";
 import {
   isValidReceivedMessage,
   isValidReceivedStroke,
+  isValidWireLinkPreview,
   isValidWirePhotoMeta,
   isValidWireReplyReference,
 } from "@/lib/validation";
@@ -437,6 +441,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
             ? { replyTo: resolveReplyReference(payload.replyTo, isOwn) }
             : {}),
           ...(photo ? { photo } : {}),
+          ...(payload.linkPreview ? { linkPreview: payload.linkPreview } : {}),
         });
         // Only record peer messages as viewed; ACK happens after genuine
         // viewing (on reply, leave, or lock/hide after dwell time), NEVER
@@ -564,6 +569,9 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         case "message": {
           if (event.replyTo !== undefined && !isValidWireReplyReference(event.replyTo)) return;
           if (event.photo !== undefined && !isValidWirePhotoMeta(event.photo)) return;
+          if (event.linkPreview !== undefined && !isValidWireLinkPreview(event.linkPreview)) {
+            return;
+          }
           if (!isValidReceivedMessage(event.text, Boolean(event.photo))) return;
 
           seenAsyncIdsRef.current.add(event.id);
@@ -577,6 +585,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
               ? { replyTo: resolveReplyReference(event.replyTo, false) }
               : {}),
             ...(photo ? { photo } : {}),
+            ...(event.linkPreview ? { linkPreview: event.linkPreview } : {}),
           });
           if (event.photo && photo?.status === "loading") {
             void loadPhotoForMessage(event.photo);
@@ -880,6 +889,21 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      // Fetch OGP preview on the sender side when the message contains a URL,
+      // then bundle it inside the E2EE payload so the peer never contacts external hosts.
+      let wireLinkPreview: WireLinkPreview | undefined;
+      const firstUrl = !photoFile ? extractFirstLinkUrl(text) : null;
+      if (firstUrl) {
+        const fetchedPreview = await fetchWireLinkPreview(pairCreds, firstUrl);
+        if (!isSessionStillActive()) {
+          if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+          return false;
+        }
+        if (fetchedPreview) {
+          wireLinkPreview = fetchedPreview;
+        }
+      }
+
       // Replying confirms the user has seen peer messages currently displayed.
       ackViewedPeerMessages({ force: true, keepalive: true });
 
@@ -892,6 +916,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         y: 0,
         ...(wireReply ? { replyTo: wireReply } : {}),
         ...(wirePhoto ? { photo: wirePhoto } : {}),
+        ...(wireLinkPreview ? { linkPreview: wireLinkPreview } : {}),
       };
 
       let liveSent = false;
@@ -910,6 +935,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
             text,
             ...(wireReply ? { replyTo: wireReply } : {}),
             ...(wirePhoto ? { photo: wirePhoto } : {}),
+            ...(wireLinkPreview ? { linkPreview: wireLinkPreview } : {}),
           },
           creds.roomLocator,
           id,
@@ -969,6 +995,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         sentAt: Date.now(),
         ...(wireReply ? { replyTo: resolveReplyReference(wireReply, true) } : {}),
         ...(localPhoto ? { photo: localPhoto } : {}),
+        ...(wireLinkPreview ? { linkPreview: wireLinkPreview } : {}),
       });
       setReplyTarget(null);
       return true;

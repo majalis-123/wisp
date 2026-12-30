@@ -336,6 +336,122 @@
   margin: 0;
 }
 
+.inlineLink {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1.25px;
+  word-break: break-all;
+}
+
+.inlineLinkOwn {
+  color: inherit;
+  text-decoration-color: color-mix(in srgb, currentColor 72%, transparent);
+}
+
+.inlineLinkOther {
+  color: var(--accent);
+  text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.inlineLink:active {
+  opacity: 0.75;
+}
+
+.linkCard {
+  display: flex;
+  flex-direction: column;
+  width: min(252px, 66vw);
+  max-width: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  text-decoration: none;
+  white-space: normal;
+  transition: opacity 0.15s, transform 0.12s;
+}
+
+.linkCard:active {
+  opacity: 0.82;
+  transform: scale(0.99);
+}
+
+.linkCardOwn {
+  background: rgba(0, 0, 0, 0.14);
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  color: inherit;
+}
+
+.linkCardOther {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.linkCardMedia {
+  width: 100%;
+  aspect-ratio: 1.91 / 1;
+  max-height: 146px;
+  overflow: hidden;
+  background: rgba(128, 128, 128, 0.14);
+}
+
+.linkCardImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.linkCardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px 9px;
+  min-width: 0;
+}
+
+.linkCardSite {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  opacity: 0.76;
+  min-width: 0;
+}
+
+.linkCardSiteText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linkCardSiteIcon {
+  flex-shrink: 0;
+}
+
+.linkCardTitle {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.32;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.linkCardDesc {
+  font-size: 11.5px;
+  line-height: 1.38;
+  opacity: 0.8;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
 .time {
   flex-shrink: 0;
   font-size: 10px;

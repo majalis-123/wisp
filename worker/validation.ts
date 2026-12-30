@@ -118,7 +118,7 @@ export type BodyReadResult<T> =
  * from oversized or chunked-transfer requests without Content-Length.
  */
 export async function readBytesWithLimit(
-  request: Request,
+  request: Pick<Request, "headers" | "body">,
   maxBytes: number,
 ): Promise<BodyReadResult<Uint8Array>> {
   const rawLen = request.headers.get("Content-Length");
@@ -170,7 +170,7 @@ export async function readBytesWithLimit(
 }
 
 export async function readTextWithLimit(
-  request: Request,
+  request: Pick<Request, "headers" | "body">,
   maxBytes: number,
 ): Promise<BodyReadResult<string>> {
   const result = await readBytesWithLimit(request, maxBytes);

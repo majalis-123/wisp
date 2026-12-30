@@ -2,6 +2,8 @@ import { RoomObject } from "./room-object";
 import { PairObject } from "./pair-object";
 import { checkIpRateLimit, checkRoomRateLimit } from "./rate-limit";
 import {
+  isValidAdmissionVerifier,
+  isValidParticipantId,
   isValidRoomLocator,
   readBytesWithLimit,
   readTextWithLimit,
@@ -9,6 +11,7 @@ import {
 import { isAllowedOrigin } from "./origin";
 import { MAX_JSON_BODY_BYTES, MAX_MEDIA_BYTES } from "./pair-types";
 import { securityHeaders } from "./security-headers";
+import { fetchLinkPreview, isSafePublicUrl } from "./link-preview";
 
 export { RoomObject, PairObject };
 
@@ -92,6 +95,96 @@ export default {
         origin,
         env.ALLOWED_ORIGINS,
       );
+    }
+
+    if (url.pathname === "/api/link-preview") {
+      if (request.method !== "POST") {
+        return jsonApiResponse(
+          { error: "Method not allowed" },
+          405,
+          origin,
+          env.ALLOWED_ORIGINS,
+        );
+      }
+
+      const bodyResult = await readTextWithLimit(request, 8 * 1024);
+      if (!bodyResult.ok) {
+        return jsonApiResponse(
+          { error: bodyResult.error },
+          bodyResult.status,
+          origin,
+          env.ALLOWED_ORIGINS,
+        );
+      }
+
+      let parsed: Record<string, unknown>;
+      try {
+        const raw = JSON.parse(bodyResult.data) as unknown;
+        if (!raw || typeof raw !== "object") {
+          throw new Error("Invalid JSON");
+        }
+        parsed = raw as Record<string, unknown>;
+      } catch {
+        return jsonApiResponse(
+          { error: "Invalid JSON" },
+          400,
+          origin,
+          env.ALLOWED_ORIGINS,
+        );
+      }
+
+      const roomLocator = typeof parsed.roomLocator === "string" ? parsed.roomLocator : "";
+      const admissionVerifier =
+        typeof parsed.admissionVerifier === "string" ? parsed.admissionVerifier : "";
+      const participantId = typeof parsed.participantId === "string" ? parsed.participantId : "";
+      const targetUrl = typeof parsed.url === "string" ? parsed.url : "";
+
+      if (
+        !isValidRoomLocator(roomLocator) ||
+        !isValidAdmissionVerifier(admissionVerifier) ||
+        !isValidParticipantId(participantId)
+      ) {
+        return jsonApiResponse(
+          { error: "Unauthorized" },
+          403,
+          origin,
+          env.ALLOWED_ORIGINS,
+        );
+      }
+
+      const ip = getClientIp(request);
+      if (!checkIpRateLimit(ip) || !checkRoomRateLimit(roomLocator)) {
+        return jsonApiResponse(
+          { error: "Rate limited" },
+          429,
+          origin,
+          env.ALLOWED_ORIGINS,
+        );
+      }
+
+      const stub = getPairStub(env, roomLocator);
+      const verifyRes = await stub.fetch(
+        new Request("https://pair/verify-device", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ roomLocator, admissionVerifier, participantId }),
+        }),
+      );
+      if (!verifyRes.ok) {
+        return jsonApiResponse(
+          { error: "Unauthorized" },
+          403,
+          origin,
+          env.ALLOWED_ORIGINS,
+        );
+      }
+
+      if (!isSafePublicUrl(targetUrl)) {
+        return jsonApiResponse({ preview: null }, 200, origin, env.ALLOWED_ORIGINS);
+      }
+
+      const preview = await fetchLinkPreview(targetUrl);
+      return jsonApiResponse({ preview }, 200, origin, env.ALLOWED_ORIGINS);
     }
 
     if (url.pathname === "/api/pair/media/upload") {

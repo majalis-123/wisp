@@ -1,10 +1,12 @@
 import {
   PROTOCOL_VERSION,
+  type WireLinkPreview,
   type WirePhotoMeta,
   type WireReplyReference,
 } from "@/types/protocol";
 import {
   isValidReceivedMessage,
+  isValidWireLinkPreview,
   isValidWirePhotoMeta,
   isValidWireReplyReference,
 } from "@/lib/validation";
@@ -14,12 +16,14 @@ export type AsyncMessagePayload = {
   text: string;
   replyTo?: WireReplyReference;
   photo?: WirePhotoMeta;
+  linkPreview?: WireLinkPreview;
 };
 
 export type EncryptAsyncMessageInput = {
   text: string;
   replyTo?: WireReplyReference;
   photo?: WirePhotoMeta;
+  linkPreview?: WireLinkPreview;
 };
 
 function toBase64Url(buffer: ArrayBuffer): string {
@@ -56,6 +60,7 @@ export async function encryptAsyncMessagePayload(
     text: payload.text,
     ...(payload.replyTo ? { replyTo: payload.replyTo } : {}),
     ...(payload.photo ? { photo: payload.photo } : {}),
+    ...(payload.linkPreview ? { linkPreview: payload.linkPreview } : {}),
   };
   const plaintext = new TextEncoder().encode(JSON.stringify(wire));
   const aad = buildAad(roomLocator, messageId, senderParticipantId);
@@ -103,6 +108,12 @@ export async function decryptAsyncMessagePayload(
       photo = parsed.photo;
     }
 
+    let linkPreview: WireLinkPreview | undefined;
+    if (parsed.linkPreview !== undefined) {
+      if (!isValidWireLinkPreview(parsed.linkPreview)) return null;
+      linkPreview = parsed.linkPreview;
+    }
+
     if (!isValidReceivedMessage(parsed.text, Boolean(photo))) return null;
 
     return {
@@ -110,6 +121,7 @@ export async function decryptAsyncMessagePayload(
       text: parsed.text,
       ...(replyTo ? { replyTo } : {}),
       ...(photo ? { photo } : {}),
+      ...(linkPreview ? { linkPreview } : {}),
     };
   } catch {
     return null;

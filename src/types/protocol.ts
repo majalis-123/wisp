@@ -9,9 +9,14 @@ export const RECOMMENDED_SECRET_LENGTH = 12;
 
 export const MIN_POINT_DISTANCE = 0.003;
 export const MAX_STROKE_POINTS = 150;
-export const MAX_MESSAGE_LENGTH = 200;
+export const MAX_MESSAGE_LENGTH = 1000;
 export const MAX_REPLY_EXCERPT_LENGTH = 80;
 export const MAX_WIRE_REPLY_EXCERPT_LENGTH = 120;
+export const MAX_LINK_PREVIEW_URL_LENGTH = 2048;
+export const MAX_LINK_PREVIEW_TITLE_LENGTH = 160;
+export const MAX_LINK_PREVIEW_DESC_LENGTH = 240;
+export const MAX_LINK_PREVIEW_SITE_LENGTH = 80;
+export const MAX_LINK_PREVIEW_IMAGE_DATA_URL_LENGTH = 36_000;
 export const MAX_MESSAGES = 100;
 export const MAX_STROKES = 500;
 export const STROKE_PREVIEW_INTERVAL_MS = 60;
@@ -51,6 +56,14 @@ export type ChatPhoto = {
   objectUrl?: string;
 };
 
+export type WireLinkPreview = {
+  url: string;
+  title: string;
+  description?: string;
+  siteName?: string;
+  imageDataUrl?: string;
+};
+
 export type Point = {
   x: number;
   y: number;
@@ -85,6 +98,7 @@ export type RoomEvent =
       y: number;
       replyTo?: WireReplyReference;
       photo?: WirePhotoMeta;
+      linkPreview?: WireLinkPreview;
     }
   | { type: "stroke-preview"; stroke: Stroke }
   | { type: "stroke"; stroke: Stroke }
@@ -103,6 +117,7 @@ export type ChatMessage = {
   sentAt: number;
   replyTo?: ReplyReference;
   photo?: ChatPhoto;
+  linkPreview?: WireLinkPreview;
 };
 
 export type ConnectionState =

@@ -6,7 +6,7 @@ import {
   type ChangeEvent,
   type RefObject,
 } from "react";
-import type { ChatMessage } from "@/types/protocol";
+import { MAX_MESSAGE_LENGTH, type ChatMessage } from "@/types/protocol";
 import type { SendMessageOptions } from "@/features/room/useRoom";
 import { validateMessage } from "@/lib/validation";
 import { useAppLock } from "@/features/lock/AppLockContext";
@@ -327,7 +327,7 @@ export function MessageInput({
             void handleSend();
           }}
           placeholder={selectedPhoto ? "コメントを追加（省略可）" : "メッセージ"}
-          maxLength={200}
+          maxLength={MAX_MESSAGE_LENGTH}
           disabled={disabled}
           aria-label="メッセージ入力"
         />
