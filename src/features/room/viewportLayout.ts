@@ -1,6 +1,21 @@
 export const KEYBOARD_THRESHOLD_PX = 80;
 export const VIEWPORT_EPSILON_PX = 2;
 export const WIDTH_CHANGE_THRESHOLD_PX = 40;
+export const TAP_DISMISS_MAX_MOVE_PX = 10;
+export const TAP_DISMISS_MAX_DURATION_MS = 400;
+
+export function shouldDismissKeyboardOnTap(params: {
+  dx: number;
+  dy: number;
+  durationMs: number;
+  hasSelection: boolean;
+}): boolean {
+  if (params.hasSelection) return false;
+  if (params.durationMs < 0 || params.durationMs > TAP_DISMISS_MAX_DURATION_MS) {
+    return false;
+  }
+  return Math.hypot(params.dx, params.dy) <= TAP_DISMISS_MAX_MOVE_PX;
+}
 
 export type ViewportMetrics = {
   innerHeight: number;

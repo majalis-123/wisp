@@ -181,12 +181,18 @@ export function MessageInput({
       return;
     }
 
+    const wasFocused =
+      typeof document !== "undefined" && document.activeElement === textareaRef.current;
     const replyToSend = replyTarget;
     sendingRef.current = true;
     setSending(true);
     setError(null);
     if (!hasPhoto) {
+      isComposingRef.current = false;
       setText("");
+    }
+    if (wasFocused) {
+      textareaRef.current?.focus({ preventScroll: true });
     }
 
     try {
@@ -196,7 +202,7 @@ export function MessageInput({
       });
       if (sent) {
         if (hasPhoto) {
-          setText("");
+          setText((current) => (current.trim() === trimmed ? "" : current));
           clearSelectedPhoto();
         }
       } else {
@@ -213,7 +219,7 @@ export function MessageInput({
   const canSubmit = !disabled && !sending && (Boolean(text.trim()) || Boolean(selectedPhoto));
 
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-keep-keyboard="true">
       {replyTarget && (
         <div className={styles.replyBar} role="region" aria-label="返信先">
           <div className={styles.replyMeta}>
@@ -322,7 +328,7 @@ export function MessageInput({
           }}
           placeholder={selectedPhoto ? "コメントを追加（省略可）" : "メッセージ"}
           maxLength={200}
-          disabled={disabled || sending}
+          disabled={disabled}
           aria-label="メッセージ入力"
         />
         <button

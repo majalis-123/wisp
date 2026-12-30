@@ -4,6 +4,7 @@ import {
   createInitialViewportState,
   isEditableElement,
   isStandaloneViewportShort,
+  shouldDismissKeyboardOnTap,
 } from "./viewportLayout";
 
 describe("viewportLayout", () => {
@@ -229,6 +230,57 @@ describe("viewportLayout", () => {
         screenHeight: 932,
         innerWidth: 430,
         innerHeight: 873,
+      }),
+    ).toBe(false);
+  });
+
+  it("dismisses keyboard only on short, stationary taps without text selection", () => {
+    expect(
+      shouldDismissKeyboardOnTap({
+        dx: 2,
+        dy: -3,
+        durationMs: 120,
+        hasSelection: false,
+      }),
+    ).toBe(true);
+
+    // Vertical scroll gesture should not dismiss.
+    expect(
+      shouldDismissKeyboardOnTap({
+        dx: 0,
+        dy: 24,
+        durationMs: 150,
+        hasSelection: false,
+      }),
+    ).toBe(false);
+
+    // Horizontal swipe-to-reply should not dismiss.
+    expect(
+      shouldDismissKeyboardOnTap({
+        dx: 30,
+        dy: 2,
+        durationMs: 140,
+        hasSelection: false,
+      }),
+    ).toBe(false);
+
+    // Long press should not dismiss.
+    expect(
+      shouldDismissKeyboardOnTap({
+        dx: 0,
+        dy: 0,
+        durationMs: 550,
+        hasSelection: false,
+      }),
+    ).toBe(false);
+
+    // Active text selection should not dismiss.
+    expect(
+      shouldDismissKeyboardOnTap({
+        dx: 0,
+        dy: 0,
+        durationMs: 100,
+        hasSelection: true,
       }),
     ).toBe(false);
   });

@@ -25,6 +25,7 @@ import {
   createInitialViewportState,
   isEditableElement,
   isStandaloneViewportShort,
+  shouldDismissKeyboardOnTap,
 } from "@/features/room/viewportLayout";
 import { getPushEnvironment } from "@/features/push/pushClient";
 import type { PushStatusResult } from "@/features/pair/pairApi";
@@ -215,6 +216,81 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
       }
     };
 
+    const resolveTargetElement = (target: EventTarget | null): Element | null => {
+      if (target instanceof Element) return target;
+      if (target instanceof Node) return target.parentElement;
+      return null;
+    };
+
+    const shouldKeepKeyboardForTarget = (target: EventTarget | null): boolean => {
+      const targetEl = resolveTargetElement(target);
+      if (!targetEl) return false;
+      return isEditableElement(targetEl) || Boolean(targetEl.closest("[data-keep-keyboard='true']"));
+    };
+
+    let pendingTap: {
+      pointerId: number;
+      x: number;
+      y: number;
+      time: number;
+    } | null = null;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (!e.isPrimary) {
+        pendingTap = null;
+        return;
+      }
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (!isEditableElement(document.activeElement)) {
+        pendingTap = null;
+        return;
+      }
+      if (shouldKeepKeyboardForTarget(e.target)) {
+        pendingTap = null;
+        return;
+      }
+      pendingTap = {
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        time: performance.now(),
+      };
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      if (!pendingTap || e.pointerId !== pendingTap.pointerId) return;
+      const tap = pendingTap;
+      pendingTap = null;
+
+      const active = document.activeElement;
+      if (!isEditableElement(active)) return;
+      if (shouldKeepKeyboardForTarget(e.target)) return;
+
+      const sel = window.getSelection?.();
+      const selectionText = sel?.toString() ?? "";
+      const selectionInsideComposer =
+        Boolean(sel?.anchorNode) &&
+        ((active instanceof Node && active.contains(sel!.anchorNode)) ||
+          shouldKeepKeyboardForTarget(sel!.anchorNode));
+      const hasSelection = selectionText.length > 0 && !selectionInsideComposer;
+
+      const shouldDismiss = shouldDismissKeyboardOnTap({
+        dx: e.clientX - tap.x,
+        dy: e.clientY - tap.y,
+        durationMs: performance.now() - tap.time,
+        hasSelection,
+      });
+      if (shouldDismiss && active instanceof HTMLElement) {
+        active.blur();
+      }
+    };
+
+    const handlePointerCancel = (e: PointerEvent) => {
+      if (pendingTap && e.pointerId === pendingTap.pointerId) {
+        pendingTap = null;
+      }
+    };
+
     apply();
     if (isStandalone) {
       for (const delay of LAUNCH_SYNC_DELAYS_MS) {
@@ -225,6 +301,10 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
         launchTimers.add(timerId);
       }
     }
+    const shellEl = shellRef.current;
+    shellEl?.addEventListener("pointerdown", handlePointerDown, { passive: true });
+    shellEl?.addEventListener("pointerup", handlePointerUp, { passive: true });
+    shellEl?.addEventListener("pointercancel", handlePointerCancel, { passive: true });
     vv?.addEventListener("resize", scheduleSync);
     vv?.addEventListener("scroll", scheduleScroll);
     window.addEventListener("resize", scheduleSync);
@@ -238,6 +318,9 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
       clearTimerSet(focusOutTimers);
       clearTimerSet(orientationTimers);
       clearTimerSet(launchTimers);
+      shellEl?.removeEventListener("pointerdown", handlePointerDown);
+      shellEl?.removeEventListener("pointerup", handlePointerUp);
+      shellEl?.removeEventListener("pointercancel", handlePointerCancel);
       vv?.removeEventListener("resize", scheduleSync);
       vv?.removeEventListener("scroll", scheduleScroll);
       window.removeEventListener("resize", scheduleSync);

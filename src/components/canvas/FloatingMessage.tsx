@@ -196,6 +196,7 @@ function SwipeableMessageRow({
           <button
             type="button"
             className={styles.hoverReplyBtn}
+            data-keep-keyboard="true"
             onClick={() => onReply(msg)}
             aria-label="このメッセージに返信"
             title="返信"
@@ -290,6 +291,7 @@ function SwipeableMessageRow({
           <button
             type="button"
             className={styles.hoverReplyBtn}
+            data-keep-keyboard="true"
             onClick={() => onReply(msg)}
             aria-label="このメッセージに返信"
             title="返信"
