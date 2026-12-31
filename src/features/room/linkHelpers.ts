@@ -92,6 +92,19 @@ export function extractFirstLinkUrl(text: string): string | null {
   return null;
 }
 
+/**
+ * Fetching a preview reveals the URL to the Worker, outside the E2EE boundary.
+ * Returns a URL only if the sender approved exactly this link; editing the link
+ * afterwards withdraws the approval.
+ */
+export function resolvePreviewUrl(
+  text: string,
+  approvedUrl: string | null | undefined,
+): string | null {
+  if (!approvedUrl) return null;
+  return extractFirstLinkUrl(text) === approvedUrl ? approvedUrl : null;
+}
+
 export function formatLinkHost(url: string): string {
   try {
     const parsed = new URL(url);

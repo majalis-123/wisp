@@ -10,6 +10,8 @@ export type DeviceRegistration = {
   participantId: string;
   pushSubscription: PushSubscriptionJSON | null;
   registeredAt: number;
+  /** SHA-256 of the device's secret token. Missing only on pre-token pairs. */
+  tokenHash?: string;
 };
 
 export type PairingSession = {
@@ -44,6 +46,7 @@ export type CreateSessionBody = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
   pushSubscription?: PushSubscriptionJSON;
 };
 
@@ -51,6 +54,7 @@ export type JoinSessionBody = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
   sessionToken: string;
   pushSubscription?: PushSubscriptionJSON;
 };
@@ -59,6 +63,7 @@ export type CreateReplaceBody = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
   target: "self" | "peer";
 };
 
@@ -66,6 +71,7 @@ export type JoinReplaceBody = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
   sessionToken: string;
   pushSubscription?: PushSubscriptionJSON;
 };
@@ -74,12 +80,14 @@ export type KnockBody = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
 };
 
 export type RegisterPushBody = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
   pushSubscription: PushSubscriptionJSON | null;
 };
 
@@ -87,6 +95,7 @@ export type SendMessageBody = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
   id: string;
   iv: string;
   ciphertext: string;
@@ -98,12 +107,14 @@ export type ListMessagesBody = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
 };
 
 export type AckMessagesBody = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
   messageIds: string[];
 };
 
@@ -111,6 +122,7 @@ export type DownloadMediaBody = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
   mediaId: string;
 };
 

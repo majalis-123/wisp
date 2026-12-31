@@ -9,6 +9,12 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // Node 20 has a WebSocket client, but only behind this flag.
+    poolOptions: {
+      forks: {
+        execArgv: typeof WebSocket === "undefined" ? ["--experimental-websocket"] : [],
+      },
+    },
     include: ["src/**/*.test.ts", "worker/**/*.test.ts"],
   },
 });

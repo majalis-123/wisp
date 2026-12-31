@@ -17,6 +17,11 @@ export function isValidParticipantId(id: string): boolean {
   return /^[A-Za-z0-9_-]{16,64}$/.test(id);
 }
 
+/** 256-bit HMAC output, base64url without padding. */
+export function isValidDeviceToken(token: unknown): token is string {
+  return typeof token === "string" && /^[A-Za-z0-9_-]{43}$/.test(token);
+}
+
 export function isValidSessionId(id: string): boolean {
   return /^[A-Za-z0-9_-]{16,64}$/.test(id);
 }

@@ -6,6 +6,7 @@ import { ErrorMessage } from "@/components/ui/ErrorMessage";
 import { Loading } from "@/components/ui/Loading";
 import { validateSecret } from "@/features/crypto/normalizeSecret";
 import { deriveKeys } from "@/features/crypto/deriveKeys";
+import { deriveDeviceToken } from "@/lib/deviceToken";
 import { clearParticipantId, getOrCreateParticipantId } from "@/lib/random";
 import {
   joinPairingSession,
@@ -77,6 +78,7 @@ export function PairJoinPage() {
         roomLocator: keys.roomLocator,
         admissionVerifier: keys.admissionVerifier,
         participantId,
+        deviceToken: await deriveDeviceToken(keys.roomLocator, participantId),
       };
 
       let joined = false;
@@ -98,6 +100,7 @@ export function PairJoinPage() {
           roomLocator: keys.roomLocator,
           admissionVerifier: keys.admissionVerifier,
           participantId,
+          deviceToken: await deriveDeviceToken(keys.roomLocator, participantId),
         };
 
         try {

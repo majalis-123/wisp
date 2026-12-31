@@ -95,6 +95,69 @@ describe("worker link-preview SSRF and OGP parsing", () => {
     expect(ogp.imageUrl).toBe("https://cdn.example.com/og.jpg");
   });
 
+  it("ignores tags inside comments, scripts and look-alike elements", () => {
+    const html = `<html><head>
+      <!-- <meta property="og:title" content="commented out" /> -->
+      <script>const s = '<meta property="og:title" content="from script">';</script>
+      <metadata property="og:title" content="not a meta tag"></metadata>
+      <META content='Real > Title' PROPERTY=og:title>
+      <meta name=description content=unquoted/value>
+      <title data-x="1">First</title><title>Second</title>
+    </head><body><meta property="og:site_name" content="after head"></body></html>`;
+
+    const ogp = parseOgpFromHtml(html, "https://example.com/");
+    expect(ogp.title).toBe("Real > Title");
+    expect(ogp.description).toBe("unquoted/value");
+    expect(ogp.siteName).toBeUndefined();
+  });
+
+  it.each([
+    ["<meta ", "<meta "],
+    ["<meta with an endless attribute name", "<meta a", "a"],
+    ["<meta with many bare attributes", "<meta ", "a "],
+    ["<meta with unbalanced quotes", '<meta a="', "<meta a='"],
+    ["<title>", "<title>"],
+    ["<title> pairs", "<title></title>"],
+    ["comments", "<!--"],
+    ["<script>", "<script>"],
+    ["entities", '<title>', "&#x"],
+  ])("parses 256 KB of hostile markup in linear time: %s", (_name, first, repeated = first) => {
+    const html = `${first}${repeated.repeat(Math.ceil((256 * 1024) / repeated.length))}>`;
+    const started = performance.now();
+    parseOgpFromHtml(html, "https://example.com/");
+    // The regex version needed seconds here. The margin is for slow CI machines.
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it("finds </head> even when it is split across network chunks", async () => {
+    const chunks = [
+      '<html><head><meta property="og:title" content="Split"></he',
+      'ad><body><meta property="og:description" content="body">',
+      "never read",
+    ];
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (pulled < chunks.length) controller.enqueue(new TextEncoder().encode(chunks[pulled++]));
+          else controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(body, { headers: { "Content-Type": "text/html" } }));
+    try {
+      const preview = await fetchLinkPreview("https://example.com/");
+      expect(preview?.title).toBe("Split");
+      expect(preview?.description).toBeUndefined();
+      expect(pulled).toBe(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("blocks redirects to unsafe private hosts during fetchLinkPreview", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(null, {

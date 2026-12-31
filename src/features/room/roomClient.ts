@@ -13,6 +13,7 @@ export type RoomClientConfig = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken: string;
   contentEncryptionKey: CryptoKey;
   wsUrl: string;
   callbacks: RoomClientCallbacks;
@@ -73,6 +74,7 @@ export class RoomClient {
         roomLocator: this.config.roomLocator,
         admissionVerifier: this.config.admissionVerifier,
         participantId: this.config.participantId,
+        deviceToken: this.config.deviceToken,
       });
     };
 

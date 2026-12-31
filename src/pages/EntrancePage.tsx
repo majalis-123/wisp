@@ -6,6 +6,7 @@ import { ErrorMessage } from "@/components/ui/ErrorMessage";
 import { Loading } from "@/components/ui/Loading";
 import { validateSecret } from "@/features/crypto/normalizeSecret";
 import { deriveKeys } from "@/features/crypto/deriveKeys";
+import { deriveDeviceToken } from "@/lib/deviceToken";
 import { getOrCreateParticipantId } from "@/lib/random";
 import { markRoomPaired } from "@/lib/pairingStorage";
 import { createPairingSession, getPairingStatus } from "@/features/pair/pairApi";
@@ -45,6 +46,7 @@ export function EntrancePage() {
         roomLocator: keys.roomLocator,
         admissionVerifier: keys.admissionVerifier,
         participantId,
+        deviceToken: await deriveDeviceToken(keys.roomLocator, participantId),
       };
       setSessionCredentials({
         ...creds,
@@ -74,6 +76,12 @@ export function EntrancePage() {
           if (msg.includes("Host already registered")) {
             setLocalError(
               "この合言葉はすでに相手が招待待ちです。「ペアリングコードで参加」からコードを入力してください。",
+            );
+            return;
+          }
+          if (msg.includes("Daily quota exceeded")) {
+            setLocalError(
+              "新しいルームの作成が上限に達しました。明日以降にもう一度お試しください。",
             );
             return;
           }

@@ -1,4 +1,5 @@
 import type { SessionCredentials } from "@/types/protocol";
+import { deriveDeviceToken } from "./deviceToken";
 
 const DB_NAME = "wisp-active-session";
 const DB_VERSION = 1;
@@ -9,6 +10,8 @@ type StoredSessionRecord = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  /** Missing in sessions saved before device tokens existed. */
+  deviceToken?: string;
   contentEncryptionKey: CryptoKey;
   savedAt: number;
 };
@@ -123,6 +126,7 @@ export async function saveActiveSession(
       roomLocator: creds.roomLocator,
       admissionVerifier: creds.admissionVerifier,
       participantId: creds.participantId,
+      deviceToken: creds.deviceToken,
       contentEncryptionKey: creds.contentEncryptionKey,
       savedAt: Date.now(),
     });
@@ -141,6 +145,9 @@ export async function loadActiveSession(
       roomLocator: record.roomLocator,
       admissionVerifier: record.admissionVerifier,
       participantId: record.participantId,
+      deviceToken:
+        record.deviceToken ??
+        (await deriveDeviceToken(record.roomLocator, record.participantId)),
       contentEncryptionKey: record.contentEncryptionKey,
     };
   } catch {

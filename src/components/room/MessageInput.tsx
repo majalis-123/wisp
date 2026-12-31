@@ -11,6 +11,7 @@ import type { SendMessageOptions } from "@/features/room/useRoom";
 import { validateMessage } from "@/lib/validation";
 import { useAppLock } from "@/features/lock/AppLockContext";
 import { formatPhotoSize, isSupportedImageFile } from "@/features/media/photoCrypto";
+import { extractFirstLinkUrl, resolvePreviewUrl } from "@/features/room/linkHelpers";
 import { sanitizeReplyExcerpt } from "@/features/room/replyHelpers";
 import { CloseIcon, PhotoIcon, SendIcon } from "@/components/ui/Icons";
 import {
@@ -46,6 +47,7 @@ export function MessageInput({
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [selectedPhoto, setSelectedPhoto] = useState<SelectedPhoto | null>(null);
+  const [approvedPreviewUrl, setApprovedPreviewUrl] = useState<string | null>(null);
 
   const sendingRef = useRef(false);
   const unlockedRef = useRef(unlocked);
@@ -71,6 +73,7 @@ export function MessageInput({
     if (!unlocked) {
       setText("");
       setError(null);
+      setApprovedPreviewUrl(null);
       setSelectedPhoto((prev) => {
         if (prev) URL.revokeObjectURL(prev.previewUrl);
         return null;
@@ -184,9 +187,11 @@ export function MessageInput({
     const wasFocused =
       typeof document !== "undefined" && document.activeElement === textareaRef.current;
     const replyToSend = replyTarget;
+    const previewToSend = hasPhoto ? null : resolvePreviewUrl(trimmed, approvedPreviewUrl);
     sendingRef.current = true;
     setSending(true);
     setError(null);
+    setApprovedPreviewUrl(null);
     if (!hasPhoto) {
       isComposingRef.current = false;
       setText("");
@@ -199,6 +204,7 @@ export function MessageInput({
       const sent = await onSend(trimmed, {
         replyTo: replyToSend,
         photoFile: photoToSend?.file ?? null,
+        previewUrl: previewToSend,
       });
       if (sent) {
         if (hasPhoto) {
@@ -215,6 +221,9 @@ export function MessageInput({
       setSending(false);
     }
   };
+
+  const linkUrl = selectedPhoto ? null : extractFirstLinkUrl(text);
+  const previewEnabled = linkUrl !== null && linkUrl === approvedPreviewUrl;
 
   const canSubmit = !disabled && !sending && (Boolean(text.trim()) || Boolean(selectedPhoto));
 
@@ -269,6 +278,27 @@ export function MessageInput({
             <CloseIcon size={15} />
           </button>
         </div>
+      )}
+
+      {linkUrl && (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={previewEnabled}
+          className={styles.previewToggle}
+          onPointerDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setApprovedPreviewUrl(previewEnabled ? null : linkUrl)}
+          disabled={disabled || sending}
+        >
+          <span className={styles.previewToggleText}>
+            <span className={styles.previewToggleTitle}>リンクのプレビューを付ける</span>
+            <span className={styles.previewToggleSub}>
+              オンにすると、このURLだけサーバーに送られます
+            </span>
+          </span>
+          <span className={styles.previewSwitch} aria-hidden="true" />
+        </button>
       )}
 
       <input

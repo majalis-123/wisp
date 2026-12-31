@@ -28,7 +28,7 @@ import {
 import styles from "./RoomPage.module.css";
 
 export function DecoyRoomPage() {
-  const { changeDummyPin } = useAppLock();
+  const { changePinInDecoy } = useAppLock();
   const { mode: themeMode, setTheme } = useTheme();
   const messageTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -101,14 +101,8 @@ export function DecoyRoomPage() {
       setLockMessage("新しいPINが一致しません");
       return;
     }
-    const res = await changeDummyPin(currentPin, nextPin);
+    const res = await changePinInDecoy(currentPin, nextPin);
     setLockMessage(res.message);
-    if (res.ok) {
-      setCurrentPin("");
-      setNextPin("");
-      setNextPinConfirm("");
-      setPinFormOpen(false);
-    }
   };
 
   if (leftRoom) {

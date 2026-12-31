@@ -23,6 +23,7 @@ export type JoinFrame = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken?: string;
 };
 
 export type EncryptedPayloadFrame = {

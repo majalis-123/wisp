@@ -1,5 +1,6 @@
 import type { DeviceRegistration, PendingMessage, PushSubscriptionJSON } from "./pair-types";
 import { MAX_PAIR_DEVICES } from "./pair-types";
+import { timingSafeEqualStr } from "./validation";
 
 export const KNOCK_COOLDOWN_MS = 60 * 1000;
 
@@ -52,11 +53,39 @@ export function ackPendingMessagesForParticipant(
   return ackPendingMessagesWithMedia(pendingMessages, participantId, messageIds).remaining;
 }
 
+export async function hashDeviceToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+/**
+ * Participant ids are visible to the peer, so knowing one proves nothing. A
+ * device must present the token it registered with.
+ *
+ * "bind": the device paired before tokens existed. The first token it presents
+ * is pinned, and from then on the id alone is no longer accepted.
+ */
+export function checkDeviceToken(
+  device: DeviceRegistration,
+  tokenHash: string | null,
+): "ok" | "bind" | "denied" {
+  if (device.tokenHash) {
+    return tokenHash !== null && timingSafeEqualStr(device.tokenHash, tokenHash)
+      ? "ok"
+      : "denied";
+  }
+  return tokenHash === null ? "ok" : "bind";
+}
+
 export function upsertDevice(
   devices: DeviceRegistration[],
   participantId: string,
   pushSubscription: PushSubscriptionJSON | null,
   allowNew: boolean,
+  tokenHash?: string,
 ): { devices: DeviceRegistration[]; ok: boolean } {
   const existing = devices.find((d) => d.participantId === participantId);
   if (existing) {
@@ -87,6 +116,7 @@ export function upsertDevice(
         participantId,
         pushSubscription,
         registeredAt: Date.now(),
+        ...(tokenHash ? { tokenHash } : {}),
       },
     ],
     ok: true,

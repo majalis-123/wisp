@@ -130,16 +130,56 @@ function cleanText(raw: string | undefined, maxLen: number): string | undefined 
   return decoded.length > maxLen ? `${decoded.slice(0, maxLen - 1)}…` : decoded;
 }
 
-function parseMetaAttributes(tag: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
-  const attrRegex = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-  let match: RegExpExecArray | null;
-  while ((match = attrRegex.exec(tag)) !== null) {
-    const key = match[1].toLowerCase();
-    const val = match[2] ?? match[3] ?? match[4] ?? "";
-    attrs[key] = val;
+type ParsedTag = { attrs: Map<string, string>; end: number };
+
+const TAG_SPACE = /[\s/]/;
+const ATTR_NAME_END = /[\s/>=]/;
+const UNQUOTED_VALUE_END = /[\s>]/;
+
+/**
+ * Reads the attributes of a start tag from `pos` (just after the tag name) the
+ * way browsers do. Every step moves forward, so the cost is linear in the input.
+ * Returns null when the tag is never closed.
+ */
+function parseTagAttributes(html: string, pos: number): ParsedTag | null {
+  const attrs = new Map<string, string>();
+  let i = pos;
+  const skipWhile = (pattern: RegExp) => {
+    while (i < html.length && pattern.test(html[i])) i += 1;
+  };
+  const readUntil = (pattern: RegExp): string => {
+    const start = i;
+    while (i < html.length && !pattern.test(html[i])) i += 1;
+    return html.slice(start, i);
+  };
+
+  for (;;) {
+    skipWhile(TAG_SPACE);
+    if (i >= html.length) return null;
+    if (html[i] === ">") return { attrs, end: i + 1 };
+
+    const nameStart = i;
+    i += 1;
+    readUntil(ATTR_NAME_END);
+    const name = html.slice(nameStart, i).toLowerCase();
+
+    skipWhile(/\s/);
+    let value = "";
+    if (html[i] === "=") {
+      i += 1;
+      skipWhile(/\s/);
+      const quote = html[i];
+      if (quote === '"' || quote === "'") {
+        const close = html.indexOf(quote, i + 1);
+        if (close === -1) return null;
+        value = html.slice(i + 1, close);
+        i = close + 1;
+      } else {
+        value = readUntil(UNQUOTED_VALUE_END);
+      }
+    }
+    if (!attrs.has(name)) attrs.set(name, value);
   }
-  return attrs;
 }
 
 export type ParsedOgp = {
@@ -150,27 +190,45 @@ export type ParsedOgp = {
 };
 
 export function parseOgpFromHtml(html: string, baseUrl: string): ParsedOgp {
-  const headEnd = html.search(/<\/head>/i);
-  // If </head> is missing (large SPA heads such as YouTube), parse the fetched
-  // prefix instead of truncating to 64 KB and dropping late-but-still-buffered tags.
-  const section = headEnd !== -1 ? html.slice(0, headEnd + 7) : html;
-
+  // Walk the document once, always continuing after the part just read. Anything
+  // left open (comment, tag, <title>, ...) runs to the end of the input, so stop.
+  // If </head> is missing (large SPA heads such as YouTube), the whole fetched
+  // prefix is read instead of dropping late-but-still-buffered tags.
   const metaMap = new Map<string, string>();
-  const metaRegex = /<meta\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi;
-  let metaMatch: RegExpExecArray | null;
-  while ((metaMatch = metaRegex.exec(section)) !== null) {
-    const attrs = parseMetaAttributes(metaMatch[0]);
-    const key = (attrs.property || attrs.name || "").toLowerCase().trim();
-    const content = attrs.content?.trim();
-    if (key && content && !metaMap.has(key)) {
-      metaMap.set(key, content);
-    }
-  }
-
   let titleTag: string | undefined;
-  const titleMatch = section.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
-  if (titleMatch?.[1]) {
-    titleTag = titleMatch[1];
+  const nextTag = /<(?:(!--)|(\/head)\b|(meta|title|script|style)(?=[\s/>]))/gi;
+  let match: RegExpExecArray | null;
+  while ((match = nextTag.exec(html)) !== null) {
+    const [, comment, headEnd, rawName] = match;
+    if (headEnd) break;
+    if (comment) {
+      const close = html.indexOf("-->", nextTag.lastIndex);
+      if (close === -1) break;
+      nextTag.lastIndex = close + 3;
+      continue;
+    }
+
+    const tag = parseTagAttributes(html, nextTag.lastIndex);
+    if (!tag) break;
+    nextTag.lastIndex = tag.end;
+
+    const name = rawName.toLowerCase();
+    if (name === "meta") {
+      const key = (tag.attrs.get("property") || tag.attrs.get("name") || "")
+        .toLowerCase()
+        .trim();
+      const content = tag.attrs.get("content")?.trim();
+      if (key && content && !metaMap.has(key)) metaMap.set(key, content);
+      continue;
+    }
+
+    // <title>, <script> and <style> hold text: skip to their closing tag.
+    const closing = new RegExp(`</${name}`, "gi");
+    closing.lastIndex = tag.end;
+    const close = closing.exec(html);
+    if (!close) break;
+    if (name === "title") titleTag ??= html.slice(tag.end, close.index);
+    nextTag.lastIndex = closing.lastIndex;
   }
 
   const title = cleanText(
@@ -323,7 +381,8 @@ async function readHtmlPrefix(response: Response, maxBytes: number): Promise<str
   const reader = response.body.getReader();
   let total = 0;
   const decoder = new TextDecoder("utf-8");
-  let html = "";
+  const parts: string[] = [];
+  let tail = "";
 
   try {
     while (total < maxBytes) {
@@ -333,20 +392,24 @@ async function readHtmlPrefix(response: Response, maxBytes: number): Promise<str
       const take = Math.min(value.byteLength, maxBytes - total);
       const slice = take === value.byteLength ? value : value.subarray(0, take);
       total += slice.byteLength;
-      html += decoder.decode(slice, { stream: true });
-      if (/<\/head>/i.test(html)) {
+      const text = decoder.decode(slice, { stream: true });
+      parts.push(text);
+      // Look only at the new text plus enough of the old to catch a split tag.
+      tail += text;
+      if (/<\/head>/i.test(tail)) {
         await reader.cancel().catch(() => undefined);
         break;
       }
+      tail = tail.slice(-6);
     }
-    html += decoder.decode();
+    parts.push(decoder.decode());
   } catch {
     return null;
   } finally {
     reader.releaseLock();
   }
 
-  return total > 0 ? html : null;
+  return total > 0 ? parts.join("") : null;
 }
 
 async function fetchOgpImage(

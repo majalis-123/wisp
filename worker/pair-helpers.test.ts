@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import {
   ackPendingMessagesForParticipant,
   ackPendingMessagesWithMedia,
+  checkDeviceToken,
+  hashDeviceToken,
   upsertDevice,
   isKnockAllowed,
   KNOCK_COOLDOWN_MS,
@@ -38,6 +40,24 @@ describe("pair-helpers", () => {
     );
     expect(result.ok).toBe(true);
     expect(result.devices[0].pushSubscription?.endpoint).toBe("https://push.example");
+  });
+
+  it("accepts a device only with the token it registered with", async () => {
+    const tokenHash = await hashDeviceToken("token-of-this-device");
+    const { devices } = upsertDevice([], "participant-abcdefghij", null, true, tokenHash);
+    expect(checkDeviceToken(devices[0], tokenHash)).toBe("ok");
+    expect(checkDeviceToken(devices[0], null)).toBe("denied");
+    expect(checkDeviceToken(devices[0], await hashDeviceToken("another"))).toBe("denied");
+  });
+
+  it("lets a device from before tokens in, and pins the first token it presents", async () => {
+    const legacy = {
+      participantId: "participant-abcdefghij",
+      pushSubscription: null,
+      registeredAt: 0,
+    };
+    expect(checkDeviceToken(legacy, null)).toBe("ok");
+    expect(checkDeviceToken(legacy, await hashDeviceToken("first"))).toBe("bind");
   });
 
   it("enforces knock cooldown", () => {

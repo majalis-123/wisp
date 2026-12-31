@@ -7,11 +7,15 @@ const PBKDF2_ITERATIONS = 100_000;
 const MAX_FREE_ATTEMPTS = 5;
 const BASE_LOCKOUT_MS = 30_000;
 const MAX_LOCKOUT_MS = 5 * 60 * 1000;
+export const FAILURE_WINDOW_MS = 30 * 60 * 1000;
 
 type AttemptState = {
   failures: number;
   lockedUntil: number;
+  lastFailureAt: number;
 };
+
+const NO_ATTEMPTS: AttemptState = { failures: 0, lockedUntil: 0, lastFailureAt: 0 };
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
@@ -65,14 +69,17 @@ async function pbkdf2Hash(pin: string, salt: Uint8Array): Promise<string> {
 function readAttemptState(): AttemptState {
   try {
     const raw = localStorage.getItem(LOCK_ATTEMPTS_KEY);
-    if (!raw) return { failures: 0, lockedUntil: 0 };
+    if (!raw) return NO_ATTEMPTS;
     const parsed = JSON.parse(raw) as Partial<AttemptState>;
+    const lastFailureAt = typeof parsed.lastFailureAt === "number" ? parsed.lastFailureAt : 0;
+    const isRecent = Date.now() - lastFailureAt < FAILURE_WINDOW_MS;
     return {
-      failures: typeof parsed.failures === "number" ? parsed.failures : 0,
+      failures: isRecent && typeof parsed.failures === "number" ? parsed.failures : 0,
       lockedUntil: typeof parsed.lockedUntil === "number" ? parsed.lockedUntil : 0,
+      lastFailureAt,
     };
   } catch {
-    return { failures: 0, lockedUntil: 0 };
+    return NO_ATTEMPTS;
   }
 }
 
@@ -97,16 +104,20 @@ export function isLockConfigured(): boolean {
   return localStorage.getItem(LOCK_ENABLED_KEY) === "1" && !!localStorage.getItem(PIN_HASH_KEY);
 }
 
-export async function setAppPin(pin: string): Promise<void> {
+export function assertPinFormat(pin: string): void {
   if (!/^\d{4,8}$/.test(pin)) {
     throw new Error("PINは4〜8桁の数字にしてください");
   }
+}
+
+export async function setAppPin(pin: string): Promise<void> {
+  assertPinFormat(pin);
   if (await matchesStoredPin(pin, localStorage.getItem(DUMMY_PIN_HASH_KEY))) {
     throw new Error("別の番号を使ってください");
   }
   localStorage.setItem(PIN_HASH_KEY, await hashPin(pin));
   localStorage.setItem(LOCK_ENABLED_KEY, "1");
-  saveAttemptState({ failures: 0, lockedUntil: 0 });
+  saveAttemptState(NO_ATTEMPTS);
 }
 
 export type VerifyPinResult = {
@@ -140,10 +151,9 @@ export function isDummyPinConfigured(): boolean {
   return !!localStorage.getItem(DUMMY_PIN_HASH_KEY);
 }
 
+/** The error reveals the real PIN, so call this only after verifying the real PIN. */
 export async function setDummyPin(pin: string): Promise<void> {
-  if (!/^\d{4,8}$/.test(pin)) {
-    throw new Error("PINは4〜8桁の数字にしてください");
-  }
+  assertPinFormat(pin);
   if (await matchesStoredPin(pin, localStorage.getItem(PIN_HASH_KEY))) {
     throw new Error("いつものPINとは別の番号にしてください");
   }
@@ -167,29 +177,32 @@ export async function verifyAppPinDetailed(pin: string): Promise<VerifyPinResult
   const matched = await matchesStoredPin(pin, stored);
   const dummyMatched = dummyStored ? await matchesStoredPin(pin, dummyStored) : false;
 
+  // Neither PIN clears earlier failures; they expire after FAILURE_WINDOW_MS.
+  // If the alternate PIN cleared them, its holder could guess the real one without
+  // ever being locked out. If only the real PIN did, the counter would show which
+  // of the two was entered.
   if (matched) {
     if (!stored.startsWith("v2:")) {
-      await setAppPin(pin);
+      localStorage.setItem(PIN_HASH_KEY, await hashPin(pin));
     }
-    saveAttemptState({ failures: 0, lockedUntil: 0 });
     return { ok: true, decoy: false };
   }
 
   if (dummyMatched) {
-    saveAttemptState({ failures: 0, lockedUntil: 0 });
     return { ok: true, decoy: true };
   }
 
   const prev = readAttemptState();
   const failures = prev.failures + 1;
+  const lastFailureAt = Date.now();
   if (failures >= MAX_FREE_ATTEMPTS) {
     const exponent = Math.min(failures - MAX_FREE_ATTEMPTS, 4);
     const lockMs = Math.min(BASE_LOCKOUT_MS * 2 ** exponent, MAX_LOCKOUT_MS);
-    saveAttemptState({ failures, lockedUntil: Date.now() + lockMs });
+    saveAttemptState({ failures, lockedUntil: lastFailureAt + lockMs, lastFailureAt });
     return { ok: false, lockoutSeconds: Math.ceil(lockMs / 1000) };
   }
 
-  saveAttemptState({ failures, lockedUntil: 0 });
+  saveAttemptState({ failures, lockedUntil: 0, lastFailureAt });
   return { ok: false, remainingAttempts: MAX_FREE_ATTEMPTS - failures };
 }
 

@@ -64,6 +64,7 @@ describe("RoomClient", () => {
       roomLocator: keys.roomLocator,
       admissionVerifier: keys.admissionVerifier,
       participantId: "participant-android-host-1",
+      deviceToken: "test-device-token",
       contentEncryptionKey: keys.contentEncryptionKey,
       wsUrl: "wss://example.test/ws",
       callbacks: {
@@ -98,6 +99,7 @@ describe("RoomClient", () => {
       roomLocator: keys.roomLocator,
       admissionVerifier: keys.admissionVerifier,
       participantId: "participant-android-host-1",
+      deviceToken: "test-device-token",
       contentEncryptionKey: keys.contentEncryptionKey,
       wsUrl: "wss://example.test/ws",
       handshakeTimeoutMs: 3000,
@@ -137,6 +139,7 @@ describe("RoomClient", () => {
       roomLocator: keys.roomLocator,
       admissionVerifier: keys.admissionVerifier,
       participantId: "participant-android-host-1",
+      deviceToken: "test-device-token",
       contentEncryptionKey: keys.contentEncryptionKey,
       wsUrl: "wss://example.test/ws",
       callbacks: {
@@ -169,6 +172,7 @@ describe("RoomClient", () => {
       roomLocator: keys.roomLocator,
       admissionVerifier: keys.admissionVerifier,
       participantId: "participant-android-host-1",
+      deviceToken: "test-device-token",
       contentEncryptionKey: keys.contentEncryptionKey,
       wsUrl: "wss://example.test/ws",
       callbacks: {

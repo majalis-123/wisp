@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  assertPinFormat,
   clearDummyPin,
   isDummyPinConfigured,
   isLockConfigured,
@@ -46,7 +47,8 @@ type AppLockContextValue = {
     dummyPin: string,
   ) => Promise<{ ok: boolean; message: string }>;
   removeDummyPin: (currentPin: string) => Promise<{ ok: boolean; message: string }>;
-  changeDummyPin: (
+  /** Always fails, in the same way for every valid new PIN. */
+  changePinInDecoy: (
     currentPin: string,
     nextPin: string,
   ) => Promise<{ ok: boolean; message: string }>;
@@ -258,7 +260,7 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
     return { ok: true, message: "予備のPINを削除しました" };
   }, []);
 
-  const changeDummyPin = useCallback(async (currentPin: string, nextPin: string) => {
+  const changePinInDecoy = useCallback(async (currentPin: string, nextPin: string) => {
     const check = await verifyAppPinDetailed(currentPin);
     if (!check.ok || !check.decoy) {
       if (check.lockoutSeconds) {
@@ -270,14 +272,13 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
       return { ok: false, message: "現在のPINが違います" };
     }
     try {
-      await setDummyPin(nextPin);
-      return { ok: true, message: "PINを変更しました" };
+      assertPinFormat(nextPin);
     } catch (err) {
-      return {
-        ok: false,
-        message: err instanceof Error ? err.message : "PINの変更に失敗しました",
-      };
+      return { ok: false, message: err instanceof Error ? err.message : "" };
     }
+    // Never compare nextPin with the real PIN and never store it. Either one would
+    // let the holder of the alternate PIN test guesses outside the lockout.
+    return { ok: false, message: "PINの変更に失敗しました" };
   }, []);
 
   const unlockWithPin = useCallback(async (pin: string) => {
@@ -322,7 +323,7 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
       changePin,
       configureDummyPin,
       removeDummyPin,
-      changeDummyPin,
+      changePinInDecoy,
       unlockWithPin,
       unlockWithBiometric,
       enableBiometric,
@@ -342,7 +343,7 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
       changePin,
       configureDummyPin,
       removeDummyPin,
-      changeDummyPin,
+      changePinInDecoy,
       unlockWithPin,
       unlockWithBiometric,
       enableBiometric,

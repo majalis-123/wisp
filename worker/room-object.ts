@@ -31,6 +31,7 @@ function generateSessionId(): string {
 
 export class RoomObject extends DurableObject<RoomEnv> {
   private eventCounts = new Map<string, { count: number; resetAt: number }>();
+  private rosterVersion = 0;
 
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade") !== "websocket") {
@@ -54,6 +55,34 @@ export class RoomObject extends DurableObject<RoomEnv> {
     });
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * RPC from PairObject after a device was replaced. Not reachable from outside:
+   * the Worker only forwards /ws upgrades to this object.
+   */
+  async updateRoster(activeParticipantIds: string[]): Promise<void> {
+    this.rosterVersion += 1;
+    this.dropUnpairedSockets(activeParticipantIds);
+  }
+
+  private dropUnpairedSockets(activeParticipantIds: string[]): void {
+    const dropped = new Set<string>();
+    for (const socket of this.ctx.getWebSockets()) {
+      const attachment = this.getAttachment(socket);
+      if (!attachment?.authenticated || !attachment.participantId) continue;
+      if (activeParticipantIds.includes(attachment.participantId)) continue;
+      this.setAttachment(socket, { ...attachment, authenticated: false });
+      dropped.add(attachment.participantId);
+      try {
+        this.sendError(socket, "admission_failed", "この端末はペアリングから外されました。");
+      } catch {
+        /* already closing; it no longer receives relayed frames either way */
+      }
+    }
+    for (const participantId of dropped) {
+      this.broadcastPeerLeft(participantId);
+    }
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -148,29 +177,44 @@ export class RoomObject extends DurableObject<RoomEnv> {
     }
 
     // Always verify device and admission against PairObject bound to expectedRoomLocator.
+    let activeParticipantIds: string[] | undefined;
     try {
       const pairStub = this.env.PAIR.get(
         this.env.PAIR.idFromName(attachment.expectedRoomLocator),
       );
-      const verifyRes = await pairStub.fetch(
-        new Request("https://pair/verify-device", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            roomLocator: attachment.expectedRoomLocator,
-            admissionVerifier: frame.admissionVerifier,
-            participantId: frame.participantId,
+      let verifiedVersion: number;
+      do {
+        // A replacement that lands while this request is in flight would make the
+        // answer stale, so ask again instead of admitting the replaced device.
+        verifiedVersion = this.rosterVersion;
+        const verifyRes = await pairStub.fetch(
+          new Request("https://pair/verify-device", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              roomLocator: attachment.expectedRoomLocator,
+              admissionVerifier: frame.admissionVerifier,
+              participantId: frame.participantId,
+              deviceToken: frame.deviceToken,
+            }),
           }),
-        }),
-      );
-      if (!verifyRes.ok) {
-        this.sendError(ws, "admission_failed", "この端末はペアリングされていません。");
-        return;
-      }
+        );
+        if (!verifyRes.ok) {
+          this.sendError(ws, "admission_failed", "この端末はペアリングされていません。");
+          return;
+        }
+        ({ participantIds: activeParticipantIds } = await verifyRes.json<{
+          participantIds?: string[];
+        }>());
+      } while (verifiedVersion !== this.rosterVersion);
     } catch {
       this.sendError(ws, "admission_failed", "扉を開けることができませんでした。");
       return;
     }
+
+    // Also covers a replacement whose updateRoster call never arrived.
+    // (undefined only while a deploy is rolling out and PairObject is still old)
+    if (activeParticipantIds) this.dropUnpairedSockets(activeParticipantIds);
 
     // Reconstruct active participants from hibernation-safe WebSocket attachments.
     const otherParticipantIds = new Set<string>();

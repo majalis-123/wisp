@@ -5,6 +5,7 @@ export type PairCredentials = {
   roomLocator: string;
   admissionVerifier: string;
   participantId: string;
+  deviceToken: string;
 };
 
 export type PendingEncryptedMessage = {
@@ -42,6 +43,7 @@ export async function createPairingSession(
     roomLocator: creds.roomLocator,
     admissionVerifier: creds.admissionVerifier,
     participantId: creds.participantId,
+    deviceToken: creds.deviceToken,
     pushSubscription: pushSubscription ?? undefined,
   });
 }
@@ -55,6 +57,7 @@ export async function joinPairingSession(
     roomLocator: creds.roomLocator,
     admissionVerifier: creds.admissionVerifier,
     participantId: creds.participantId,
+    deviceToken: creds.deviceToken,
     sessionToken,
     pushSubscription: pushSubscription ?? undefined,
   });
@@ -68,6 +71,7 @@ export async function createReplaceSession(
     roomLocator: creds.roomLocator,
     admissionVerifier: creds.admissionVerifier,
     participantId: creds.participantId,
+    deviceToken: creds.deviceToken,
     target,
   });
 }
@@ -81,6 +85,7 @@ export async function joinReplaceSession(
     roomLocator: creds.roomLocator,
     admissionVerifier: creds.admissionVerifier,
     participantId: creds.participantId,
+    deviceToken: creds.deviceToken,
     sessionToken,
     pushSubscription: pushSubscription ?? undefined,
   });
@@ -103,6 +108,7 @@ export async function registerPushSubscription(
     roomLocator: creds.roomLocator,
     admissionVerifier: creds.admissionVerifier,
     participantId: creds.participantId,
+    deviceToken: creds.deviceToken,
     pushSubscription,
   });
 }
@@ -118,6 +124,7 @@ export async function getPushStatus(creds: PairCredentials): Promise<PushStatusR
     roomLocator: creds.roomLocator,
     admissionVerifier: creds.admissionVerifier,
     participantId: creds.participantId,
+    deviceToken: creds.deviceToken,
   });
 }
 
@@ -128,6 +135,7 @@ export async function sendTestPush(
     roomLocator: creds.roomLocator,
     admissionVerifier: creds.admissionVerifier,
     participantId: creds.participantId,
+    deviceToken: creds.deviceToken,
   });
 }
 
@@ -142,6 +150,7 @@ export async function knockPeer(creds: PairCredentials): Promise<KnockResult> {
     roomLocator: creds.roomLocator,
     admissionVerifier: creds.admissionVerifier,
     participantId: creds.participantId,
+    deviceToken: creds.deviceToken,
   });
 }
 
@@ -159,6 +168,7 @@ export async function sendEncryptedMessage(
     roomLocator: creds.roomLocator,
     admissionVerifier: creds.admissionVerifier,
     participantId: creds.participantId,
+    deviceToken: creds.deviceToken,
     id: message.id,
     iv: message.iv,
     ciphertext: message.ciphertext,
@@ -183,6 +193,7 @@ export async function uploadEncryptedMedia(
         "X-Room-Locator": creds.roomLocator,
         "X-Participant-Id": creds.participantId,
         "X-Admission-Verifier": creds.admissionVerifier,
+        "X-Device-Token": creds.deviceToken,
       },
       body: ciphertext,
     });
@@ -224,6 +235,7 @@ export async function downloadEncryptedMedia(
         roomLocator: creds.roomLocator,
         admissionVerifier: creds.admissionVerifier,
         participantId: creds.participantId,
+        deviceToken: creds.deviceToken,
         mediaId,
       }),
     });
@@ -262,6 +274,7 @@ export async function deleteEncryptedMedia(
         roomLocator: creds.roomLocator,
         admissionVerifier: creds.admissionVerifier,
         participantId: creds.participantId,
+        deviceToken: creds.deviceToken,
         mediaId,
       }),
     });
@@ -277,6 +290,7 @@ export async function listEncryptedMessages(
     roomLocator: creds.roomLocator,
     admissionVerifier: creds.admissionVerifier,
     participantId: creds.participantId,
+    deviceToken: creds.deviceToken,
   });
 }
 
@@ -291,6 +305,7 @@ export async function ackEncryptedMessages(
       roomLocator: creds.roomLocator,
       admissionVerifier: creds.admissionVerifier,
       participantId: creds.participantId,
+      deviceToken: creds.deviceToken,
       messageIds,
     },
     { keepalive: options?.keepalive ?? true },

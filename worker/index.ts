@@ -33,7 +33,7 @@ function corsHeaders(origin: string | null, allowed: string): Record<string, str
   const headers: Record<string, string> = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, X-Room-Locator, X-Participant-Id, X-Admission-Verifier",
+      "Content-Type, X-Room-Locator, X-Participant-Id, X-Admission-Verifier, X-Device-Token",
   };
   if (origin && isAllowedOrigin(origin, allowed)) {
     headers["Access-Control-Allow-Origin"] = origin;
@@ -137,6 +137,8 @@ export default {
       const admissionVerifier =
         typeof parsed.admissionVerifier === "string" ? parsed.admissionVerifier : "";
       const participantId = typeof parsed.participantId === "string" ? parsed.participantId : "";
+      const deviceToken =
+        typeof parsed.deviceToken === "string" ? parsed.deviceToken : undefined;
       const targetUrl = typeof parsed.url === "string" ? parsed.url : "";
 
       if (
@@ -167,7 +169,7 @@ export default {
         new Request("https://pair/verify-device", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ roomLocator, admissionVerifier, participantId }),
+          body: JSON.stringify({ roomLocator, admissionVerifier, participantId, deviceToken }),
         }),
       );
       if (!verifyRes.ok) {
@@ -200,6 +202,7 @@ export default {
       const roomLocator = request.headers.get("X-Room-Locator") ?? "";
       const participantId = request.headers.get("X-Participant-Id") ?? "";
       const admissionVerifier = request.headers.get("X-Admission-Verifier") ?? "";
+      const deviceToken = request.headers.get("X-Device-Token");
 
       if (!isValidRoomLocator(roomLocator)) {
         return jsonApiResponse(
@@ -248,6 +251,8 @@ export default {
           "X-Room-Locator": roomLocator,
           "X-Participant-Id": participantId,
           "X-Admission-Verifier": admissionVerifier,
+          "X-Client-Ip": ip,
+          ...(deviceToken === null ? {} : { "X-Device-Token": deviceToken }),
         },
       });
       const response = await stub.fetch(pairRequest);
@@ -338,6 +343,7 @@ export default {
         headers: {
           "Content-Type": "application/json",
           "Content-Length": String(new TextEncoder().encode(bodyText).byteLength),
+          "X-Client-Ip": ip,
         },
       });
       const response = await stub.fetch(pairRequest);

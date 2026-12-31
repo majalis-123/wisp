@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   isValidAdmissionVerifier,
   isValidCipherPair,
+  isValidDeviceToken,
   isValidMediaId,
   isValidMessageId,
   isValidParticipantId,
@@ -13,10 +14,21 @@ import {
 } from "./validation";
 import {
   ackPendingMessagesWithMedia,
+  checkDeviceToken,
+  hashDeviceToken,
   isKnockAllowed,
   listPendingMessagesForParticipant,
   upsertDevice,
 } from "./pair-helpers";
+import {
+  QUOTA_OBJECT_NAME,
+  endOfQuotaDay,
+  fitsWithinLimits,
+  mediaCharges,
+  roomCreationCharges,
+  type QuotaCharge,
+} from "./quota";
+import type { RoomObject } from "./room-object";
 import { sendPushNotification } from "./web-push";
 import {
   MAX_JSON_BODY_BYTES,
@@ -30,6 +42,7 @@ import {
   type AckMessagesBody,
   type CreateReplaceBody,
   type CreateSessionBody,
+  type DeviceRegistration,
   type DownloadMediaBody,
   type JoinReplaceBody,
   type JoinSessionBody,
@@ -92,6 +105,8 @@ function errorResponse(message: string, status = 400): Response {
 }
 
 type PairEnv = {
+  ROOM: DurableObjectNamespace<RoomObject>;
+  PAIR: DurableObjectNamespace<PairObject>;
   VAPID_PUBLIC_KEY: string;
   VAPID_PRIVATE_KEY: string;
   VAPID_SUBJECT: string;
@@ -117,10 +132,19 @@ export class PairObject extends DurableObject<PairEnv> {
       this.ctx.storage.sql.exec(`
         CREATE INDEX IF NOT EXISTS idx_media_expires ON media_blobs(expires_at)
       `);
+      // Only filled in the reserved QUOTA_OBJECT_NAME instance.
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS quota_usage (
+          key TEXT PRIMARY KEY,
+          amount INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL
+        )
+      `);
       const stored = await this.ctx.storage.get<PairState>(STORAGE_KEY);
       this.state = normalizeState(stored);
       this.purgeExpiredMessages();
       this.purgeExpiredMedia();
+      this.purgeExpiredQuota();
       if (this.dirty) {
         await this.persist();
       }
@@ -131,10 +155,44 @@ export class PairObject extends DurableObject<PairEnv> {
   async alarm(): Promise<void> {
     this.purgeExpiredMessages();
     this.purgeExpiredMedia();
+    this.purgeExpiredQuota();
     if (this.dirty) {
       await this.persist();
     }
     await this.scheduleNextAlarm();
+  }
+
+  /** RPC, called only on the reserved QUOTA_OBJECT_NAME instance. */
+  async consumeQuota(charges: QuotaCharge[]): Promise<boolean> {
+    const now = Date.now();
+    this.purgeExpiredQuota();
+    const used = (key: string): number =>
+      this.ctx.storage.sql
+        .exec<{ amount: number }>("SELECT amount FROM quota_usage WHERE key = ?", key)
+        .toArray()[0]?.amount ?? 0;
+    if (!fitsWithinLimits(charges, used)) return false;
+    for (const { key, amount } of charges) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO quota_usage (key, amount, expires_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET amount = amount + excluded.amount`,
+        key,
+        amount,
+        endOfQuotaDay(now),
+      );
+    }
+    await this.scheduleNextAlarm();
+    return true;
+  }
+
+  /** Null when the caller may continue, otherwise the response to return. */
+  private async chargeQuota(charges: QuotaCharge[]): Promise<Response | null> {
+    try {
+      const quota = this.env.PAIR.get(this.env.PAIR.idFromName(QUOTA_OBJECT_NAME));
+      if (await quota.consumeQuota(charges)) return null;
+    } catch {
+      return errorResponse("Temporarily unavailable", 503);
+    }
+    return errorResponse("Daily quota exceeded", 429);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -171,22 +229,34 @@ export class PairObject extends DurableObject<PairEnv> {
       return errorResponse("Invalid JSON");
     }
 
+    // Hash up front so every handler can check the device without yielding.
+    const { deviceToken } = body as { deviceToken?: unknown };
+    if (deviceToken !== undefined && !isValidDeviceToken(deviceToken)) {
+      return errorResponse("Invalid device token");
+    }
+    const tokenHash = deviceToken === undefined ? null : await hashDeviceToken(deviceToken);
+    const clientIp = request.headers.get("X-Client-Ip") ?? "unknown";
+
     this.purgeExpiredMessages();
     this.purgeExpiredMedia();
 
     let response: Response;
     switch (action) {
       case "create-session":
-        response = this.handleCreateSession(body as CreateSessionBody);
+        response = await this.handleCreateSession(
+          body as CreateSessionBody,
+          tokenHash,
+          clientIp,
+        );
         break;
       case "join-session":
-        response = this.handleJoinSession(body as JoinSessionBody);
+        response = this.handleJoinSession(body as JoinSessionBody, tokenHash);
         break;
       case "create-replace-session":
-        response = this.handleCreateReplaceSession(body as CreateReplaceBody);
+        response = this.handleCreateReplaceSession(body as CreateReplaceBody, tokenHash);
         break;
       case "join-replace":
-        response = await this.handleJoinReplace(body as JoinReplaceBody);
+        response = await this.handleJoinReplace(body as JoinReplaceBody, tokenHash);
         break;
       case "session-status":
         response = this.handleSessionStatus(body as {
@@ -195,34 +265,34 @@ export class PairObject extends DurableObject<PairEnv> {
         });
         break;
       case "register-push":
-        response = this.handleRegisterPush(body as RegisterPushBody);
+        response = this.handleRegisterPush(body as RegisterPushBody, tokenHash);
         break;
       case "push-status":
-        response = this.handlePushStatus(body as KnockBody);
+        response = this.handlePushStatus(body as KnockBody, tokenHash);
         break;
       case "push-test":
-        response = await this.handlePushTest(body as KnockBody);
+        response = await this.handlePushTest(body as KnockBody, tokenHash);
         break;
       case "knock":
-        response = await this.handleKnock(body as KnockBody);
+        response = await this.handleKnock(body as KnockBody, tokenHash);
         break;
       case "messages/send":
-        response = await this.handleSendMessage(body as SendMessageBody);
+        response = await this.handleSendMessage(body as SendMessageBody, tokenHash);
         break;
       case "messages/list":
-        response = this.handleListMessages(body as ListMessagesBody);
+        response = this.handleListMessages(body as ListMessagesBody, tokenHash);
         break;
       case "messages/ack":
-        response = await this.handleAckMessages(body as AckMessagesBody);
+        response = await this.handleAckMessages(body as AckMessagesBody, tokenHash);
         break;
       case "media/download":
-        response = this.handleDownloadMedia(body as DownloadMediaBody);
+        response = this.handleDownloadMedia(body as DownloadMediaBody, tokenHash);
         break;
       case "media/delete":
-        response = this.handleDeleteMedia(body as DownloadMediaBody);
+        response = this.handleDeleteMedia(body as DownloadMediaBody, tokenHash);
         break;
       case "verify-device":
-        response = this.handleVerifyDevice(body as KnockBody);
+        response = this.handleVerifyDevice(body as KnockBody, tokenHash);
         break;
       default:
         response = errorResponse("Not found", 404);
@@ -277,6 +347,10 @@ export class PairObject extends DurableObject<PairEnv> {
     this.ctx.storage.sql.exec("DELETE FROM media_blobs WHERE expires_at <= ?", Date.now());
   }
 
+  private purgeExpiredQuota(): void {
+    this.ctx.storage.sql.exec("DELETE FROM quota_usage WHERE expires_at <= ?", Date.now());
+  }
+
   private deleteMediaBlobs(mediaIds: string[]): void {
     for (const id of mediaIds) {
       this.ctx.storage.sql.exec("DELETE FROM media_blobs WHERE id = ?", id);
@@ -296,6 +370,14 @@ export class PairObject extends DurableObject<PairEnv> {
     if (row && typeof row.min_exp === "number") {
       if (nextAt === null || row.min_exp < nextAt) {
         nextAt = row.min_exp;
+      }
+    }
+    const quotaRow = this.ctx.storage.sql
+      .exec<{ min_exp: number | null }>("SELECT MIN(expires_at) AS min_exp FROM quota_usage")
+      .one();
+    if (typeof quotaRow.min_exp === "number") {
+      if (nextAt === null || quotaRow.min_exp < nextAt) {
+        nextAt = quotaRow.min_exp;
       }
     }
     if (nextAt !== null) {
@@ -353,33 +435,52 @@ export class PairObject extends DurableObject<PairEnv> {
     return { ok: true, value: sub };
   }
 
-  private handleVerifyDevice(body: KnockBody): Response {
+  private handleVerifyDevice(
+    body: KnockBody,
+    tokenHash: string | null,
+  ): Response {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
     if (!isValidParticipantId(body.participantId)) {
       return errorResponse("Invalid participant", 400);
     }
-    if (!this.requirePairedDevice(body.participantId)) {
+    if (!this.authorizeDevice(body.participantId, tokenHash)) {
       return errorResponse("Device not paired", 403);
     }
-    return jsonResponse({ ok: true });
+    return jsonResponse({
+      ok: true,
+      participantIds: this.state.devices.map((d) => d.participantId),
+    });
   }
 
-  private requirePairedDevice(participantId: string): boolean {
-    return this.state.devices.some((d) => d.participantId === participantId);
+  private authorizeDevice(
+    participantId: string,
+    tokenHash: string | null,
+  ): DeviceRegistration | null {
+    const device = this.state.devices.find((d) => d.participantId === participantId);
+    if (!device) return null;
+    const result = checkDeviceToken(device, tokenHash);
+    if (result === "denied") return null;
+    if (result === "bind" && tokenHash !== null) {
+      device.tokenHash = tokenHash;
+      this.markDirty();
+    }
+    return device;
   }
 
   private applyUpsert(
     participantId: string,
     pushSubscription: PushSubscriptionJSON | null,
     allowNew: boolean,
+    tokenHash?: string,
   ): boolean {
     const result = upsertDevice(
       this.state.devices,
       participantId,
       pushSubscription,
       allowNew,
+      tokenHash,
     );
     if (!result.ok) return false;
     this.state.devices = result.devices;
@@ -387,10 +488,11 @@ export class PairObject extends DurableObject<PairEnv> {
     return true;
   }
 
-  private handleCreateSession(body: CreateSessionBody): Response {
-    if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier, true)) {
-      return errorResponse("Unauthorized", 403);
-    }
+  private async handleCreateSession(
+    body: CreateSessionBody,
+    tokenHash: string | null,
+    clientIp: string,
+  ): Promise<Response> {
     if (!isValidParticipantId(body.participantId)) {
       return errorResponse("Invalid participant");
     }
@@ -399,14 +501,40 @@ export class PairObject extends DurableObject<PairEnv> {
       return errorResponse("Invalid push subscription");
     }
 
+    if (this.state.admissionVerifier === null) {
+      if (tokenHash === null) {
+        return errorResponse("Device token required");
+      }
+      const rejected = await this.chargeQuota(await roomCreationCharges(clientIp));
+      if (rejected) return rejected;
+    }
+
+    if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier, true)) {
+      return errorResponse("Unauthorized", 403);
+    }
     if (this.isPairComplete()) {
       return errorResponse("Pair already locked. Use device replace.", 403);
     }
 
     // Only the very first device can register via create-session.
     // Once a host exists, another device must join with the invite token.
+    const isKnownHost = this.state.devices.some((d) => d.participantId === body.participantId);
+    if (isKnownHost) {
+      if (!this.authorizeDevice(body.participantId, tokenHash)) {
+        return errorResponse("Device not paired", 403);
+      }
+    } else if (tokenHash === null) {
+      return errorResponse("Device token required");
+    }
     const allowNewHost = this.state.devices.length === 0;
-    if (!this.applyUpsert(body.participantId, pushCheck.value, allowNewHost)) {
+    if (
+      !this.applyUpsert(
+        body.participantId,
+        pushCheck.value,
+        allowNewHost,
+        tokenHash ?? undefined,
+      )
+    ) {
       return errorResponse("Host already registered. Use invite code to join.", 403);
     }
 
@@ -444,7 +572,10 @@ export class PairObject extends DurableObject<PairEnv> {
     });
   }
 
-  private handleJoinSession(body: JoinSessionBody): Response {
+  private handleJoinSession(
+    body: JoinSessionBody,
+    tokenHash: string | null,
+  ): Response {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
@@ -474,8 +605,11 @@ export class PairObject extends DurableObject<PairEnv> {
     if (body.participantId === session.hostParticipantId) {
       return errorResponse("Cannot join as host", 400);
     }
+    if (tokenHash === null) {
+      return errorResponse("Device token required");
+    }
 
-    if (!this.applyUpsert(body.participantId, pushCheck.value, true)) {
+    if (!this.applyUpsert(body.participantId, pushCheck.value, true, tokenHash)) {
       return errorResponse("Pair limit reached", 403);
     }
 
@@ -489,7 +623,10 @@ export class PairObject extends DurableObject<PairEnv> {
     });
   }
 
-  private handleCreateReplaceSession(body: CreateReplaceBody): Response {
+  private handleCreateReplaceSession(
+    body: CreateReplaceBody,
+    tokenHash: string | null,
+  ): Response {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
@@ -499,7 +636,7 @@ export class PairObject extends DurableObject<PairEnv> {
     if (!this.isPairComplete()) {
       return errorResponse("Pair not complete", 400);
     }
-    if (!this.requirePairedDevice(body.participantId)) {
+    if (!this.authorizeDevice(body.participantId, tokenHash)) {
       return errorResponse("Device not paired", 403);
     }
 
@@ -528,7 +665,10 @@ export class PairObject extends DurableObject<PairEnv> {
     });
   }
 
-  private async handleJoinReplace(body: JoinReplaceBody): Promise<Response> {
+  private async handleJoinReplace(
+    body: JoinReplaceBody,
+    tokenHash: string | null,
+  ): Promise<Response> {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
@@ -554,8 +694,12 @@ export class PairObject extends DurableObject<PairEnv> {
     if (!session.replaceParticipantId) {
       return errorResponse("Invalid replace session", 400);
     }
-    if (body.participantId === session.replaceParticipantId) {
+    // Neither the slot being replaced nor the device that stays may be claimed.
+    if (this.state.devices.some((d) => d.participantId === body.participantId)) {
       return errorResponse("Use a new device id", 400);
+    }
+    if (tokenHash === null) {
+      return errorResponse("Device token required");
     }
 
     this.state.devices = this.state.devices.filter(
@@ -566,6 +710,7 @@ export class PairObject extends DurableObject<PairEnv> {
       participantId: body.participantId,
       pushSubscription: pushCheck.value,
       registeredAt: Date.now(),
+      tokenHash,
     });
 
     this.state.pendingMessages = [];
@@ -574,11 +719,27 @@ export class PairObject extends DurableObject<PairEnv> {
     this.state.pairingSession = null;
     this.markDirty();
     await this.scheduleNextAlarm();
+    // Store the new roster first: a reconnect during the call below must already
+    // be judged against it.
+    await this.persist();
+    await this.disconnectReplacedDevice(body.roomLocator);
 
     return jsonResponse({
       complete: true,
       deviceCount: this.state.devices.length,
     });
+  }
+
+  private async disconnectReplacedDevice(roomLocator: string): Promise<void> {
+    const activeIds = this.state.devices.map((d) => d.participantId);
+    const room = this.env.ROOM.get(this.env.ROOM.idFromName(roomLocator));
+    try {
+      await room.updateRoster(activeIds);
+    } catch {
+      // The replacement itself is already stored. RoomObject repeats this check
+      // on every join, so the old socket is dropped when the new device connects.
+      console.error("updateRoster failed after a device replacement");
+    }
   }
 
   private handleSessionStatus(body: {
@@ -617,7 +778,10 @@ export class PairObject extends DurableObject<PairEnv> {
     });
   }
 
-  private handleRegisterPush(body: RegisterPushBody): Response {
+  private handleRegisterPush(
+    body: RegisterPushBody,
+    tokenHash: string | null,
+  ): Response {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
@@ -625,7 +789,7 @@ export class PairObject extends DurableObject<PairEnv> {
       return errorResponse("Invalid participant");
     }
 
-    const device = this.state.devices.find((d) => d.participantId === body.participantId);
+    const device = this.authorizeDevice(body.participantId, tokenHash);
     if (!device) {
       return errorResponse("Not registered", 403);
     }
@@ -642,7 +806,10 @@ export class PairObject extends DurableObject<PairEnv> {
     return jsonResponse({ ok: true, registered: device.pushSubscription !== null });
   }
 
-  private handlePushStatus(body: KnockBody): Response {
+  private handlePushStatus(
+    body: KnockBody,
+    tokenHash: string | null,
+  ): Response {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
@@ -650,21 +817,27 @@ export class PairObject extends DurableObject<PairEnv> {
       return errorResponse("Invalid participant");
     }
 
-    const self = this.state.devices.find((d) => d.participantId === body.participantId);
+    const self = this.authorizeDevice(body.participantId, tokenHash);
+    if (!self) {
+      return errorResponse("Device not paired", 403);
+    }
     const peer = this.state.devices.find((d) => d.participantId !== body.participantId);
 
     return jsonResponse({
-      selfRegistered: Boolean(self?.pushSubscription),
+      selfRegistered: Boolean(self.pushSubscription),
       peerJoined: Boolean(peer),
       peerRegistered: Boolean(peer?.pushSubscription),
     });
   }
 
-  private async handlePushTest(body: KnockBody): Promise<Response> {
+  private async handlePushTest(
+    body: KnockBody,
+    tokenHash: string | null,
+  ): Promise<Response> {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
-    const self = this.state.devices.find((d) => d.participantId === body.participantId);
+    const self = this.authorizeDevice(body.participantId, tokenHash);
     if (!self) {
       return errorResponse("Device not paired", 403);
     }
@@ -740,11 +913,14 @@ export class PairObject extends DurableObject<PairEnv> {
     return { sent };
   }
 
-  private async handleKnock(body: KnockBody): Promise<Response> {
+  private async handleKnock(
+    body: KnockBody,
+    tokenHash: string | null,
+  ): Promise<Response> {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
-    if (!this.requirePairedDevice(body.participantId)) {
+    if (!this.authorizeDevice(body.participantId, tokenHash)) {
       return errorResponse("Device not paired", 403);
     }
 
@@ -769,11 +945,14 @@ export class PairObject extends DurableObject<PairEnv> {
     return jsonResponse(pushResult);
   }
 
-  private async handleSendMessage(body: SendMessageBody): Promise<Response> {
+  private async handleSendMessage(
+    body: SendMessageBody,
+    tokenHash: string | null,
+  ): Promise<Response> {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
-    if (!this.requirePairedDevice(body.participantId)) {
+    if (!this.authorizeDevice(body.participantId, tokenHash)) {
       return errorResponse("Device not paired", 403);
     }
     if (!isValidMessageId(body.id) || !isValidCipherPair(body.iv, body.ciphertext)) {
@@ -850,11 +1029,14 @@ export class PairObject extends DurableObject<PairEnv> {
     return jsonResponse({ ok: true, pushSent: pushResult.sent });
   }
 
-  private handleListMessages(body: ListMessagesBody): Response {
+  private handleListMessages(
+    body: ListMessagesBody,
+    tokenHash: string | null,
+  ): Response {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
-    if (!this.requirePairedDevice(body.participantId)) {
+    if (!this.authorizeDevice(body.participantId, tokenHash)) {
       return errorResponse("Device not paired", 403);
     }
 
@@ -863,11 +1045,14 @@ export class PairObject extends DurableObject<PairEnv> {
     return jsonResponse({ messages });
   }
 
-  private async handleAckMessages(body: AckMessagesBody): Promise<Response> {
+  private async handleAckMessages(
+    body: AckMessagesBody,
+    tokenHash: string | null,
+  ): Promise<Response> {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
-    if (!this.requirePairedDevice(body.participantId)) {
+    if (!this.authorizeDevice(body.participantId, tokenHash)) {
       return errorResponse("Device not paired", 403);
     }
     if (
@@ -897,12 +1082,20 @@ export class PairObject extends DurableObject<PairEnv> {
     const roomLocator = request.headers.get("X-Room-Locator") ?? "";
     const admissionVerifier = request.headers.get("X-Admission-Verifier") ?? "";
     const participantId = request.headers.get("X-Participant-Id") ?? "";
+    const deviceToken = request.headers.get("X-Device-Token");
+    if (deviceToken !== null && !isValidDeviceToken(deviceToken)) {
+      return errorResponse("Invalid device token");
+    }
+    const tokenHash = deviceToken === null ? null : await hashDeviceToken(deviceToken);
 
     if (!this.verifyAdmission(roomLocator, admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
-    if (!isValidParticipantId(participantId) || !this.requirePairedDevice(participantId)) {
+    if (!isValidParticipantId(participantId) || !this.authorizeDevice(participantId, tokenHash)) {
       return errorResponse("Device not paired", 403);
+    }
+    if (!this.isPairComplete()) {
+      return errorResponse("Pair not complete", 409);
     }
 
     const bodyResult = await readBytesWithLimit(request, MAX_MEDIA_BYTES);
@@ -923,6 +1116,14 @@ export class PairObject extends DurableObject<PairEnv> {
     if ((countRow?.cnt ?? 0) >= MAX_STORED_MEDIA) {
       return errorResponse("Media storage full", 429);
     }
+    const rejected = await this.chargeQuota(
+      await mediaCharges(request.headers.get("X-Client-Ip") ?? "unknown", bytes.byteLength),
+    );
+    if (rejected) return rejected;
+    // The device may have been replaced while the quota call was in flight.
+    if (!this.authorizeDevice(participantId, tokenHash)) {
+      return errorResponse("Device not paired", 403);
+    }
 
     const mediaId = crypto.randomUUID();
     const now = Date.now();
@@ -942,11 +1143,14 @@ export class PairObject extends DurableObject<PairEnv> {
     return jsonResponse({ mediaId, size: bytes.byteLength });
   }
 
-  private handleDownloadMedia(body: DownloadMediaBody): Response {
+  private handleDownloadMedia(
+    body: DownloadMediaBody,
+    tokenHash: string | null,
+  ): Response {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
-    if (!this.requirePairedDevice(body.participantId)) {
+    if (!this.authorizeDevice(body.participantId, tokenHash)) {
       return errorResponse("Device not paired", 403);
     }
     if (!isValidMediaId(body.mediaId)) {
@@ -973,11 +1177,14 @@ export class PairObject extends DurableObject<PairEnv> {
     });
   }
 
-  private handleDeleteMedia(body: DownloadMediaBody): Response {
+  private handleDeleteMedia(
+    body: DownloadMediaBody,
+    tokenHash: string | null,
+  ): Response {
     if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
       return errorResponse("Unauthorized", 403);
     }
-    if (!this.requirePairedDevice(body.participantId)) {
+    if (!this.authorizeDevice(body.participantId, tokenHash)) {
       return errorResponse("Device not paired", 403);
     }
     if (!isValidMediaId(body.mediaId)) {

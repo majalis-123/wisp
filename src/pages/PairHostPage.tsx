@@ -46,6 +46,7 @@ export function PairHostPage() {
           roomLocator: creds.roomLocator,
           admissionVerifier: creds.admissionVerifier,
           participantId: creds.participantId,
+          deviceToken: creds.deviceToken,
         },
         null,
       );
@@ -117,6 +118,7 @@ export function PairHostPage() {
               roomLocator: creds.roomLocator,
               admissionVerifier: creds.admissionVerifier,
               participantId: creds.participantId,
+              deviceToken: creds.deviceToken,
             });
             setPollError(null);
             pollDelayRef.current = POLL_INITIAL_MS;

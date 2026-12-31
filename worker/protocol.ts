@@ -19,7 +19,8 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       if (
         typeof frame.roomLocator !== "string" ||
         typeof frame.admissionVerifier !== "string" ||
-        typeof frame.participantId !== "string"
+        typeof frame.participantId !== "string" ||
+        (frame.deviceToken !== undefined && typeof frame.deviceToken !== "string")
       ) {
         return null;
       }

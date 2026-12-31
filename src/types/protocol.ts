@@ -194,4 +194,5 @@ export type SessionCredentials = {
   admissionVerifier: string;
   contentEncryptionKey: CryptoKey;
   participantId: string;
+  deviceToken: string;
 };

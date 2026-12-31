@@ -3,6 +3,7 @@ import {
   extractFirstLinkUrl,
   formatLinkHost,
   parseMessageSegments,
+  resolvePreviewUrl,
 } from "./linkHelpers";
 
 describe("linkHelpers", () => {
@@ -52,5 +53,16 @@ describe("linkHelpers", () => {
       extractFirstLinkUrl("1つ目 https://www.example.org/a と 2つ目 https://other.test/b"),
     ).toBe("https://www.example.org/a");
     expect(formatLinkHost("https://www.example.org/a")).toBe("example.org");
+  });
+
+  it("releases a URL for a preview only if the sender approved exactly that link", () => {
+    const text = "見て https://example.com/reset?token=abc";
+    expect(resolvePreviewUrl(text, undefined)).toBeNull();
+    expect(resolvePreviewUrl(text, null)).toBeNull();
+    expect(resolvePreviewUrl(text, "https://example.com/")).toBeNull();
+    expect(resolvePreviewUrl(`https://other.test/ ${text}`, extractFirstLinkUrl(text))).toBeNull();
+    expect(resolvePreviewUrl(text, extractFirstLinkUrl(text))).toBe(
+      "https://example.com/reset?token=abc",
+    );
   });
 });

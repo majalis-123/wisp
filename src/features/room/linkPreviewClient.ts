@@ -102,6 +102,7 @@ export async function fetchWireLinkPreview(
         roomLocator: creds.roomLocator,
         admissionVerifier: creds.admissionVerifier,
         participantId: creds.participantId,
+        deviceToken: creds.deviceToken,
         url,
       }),
     });

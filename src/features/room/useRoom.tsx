@@ -32,7 +32,7 @@ import {
   buildWireReplyReference,
   resolveReplyReference,
 } from "@/features/room/replyHelpers";
-import { extractFirstLinkUrl } from "@/features/room/linkHelpers";
+import { resolvePreviewUrl } from "@/features/room/linkHelpers";
 import { fetchWireLinkPreview } from "@/features/room/linkPreviewClient";
 import {
   ackEncryptedMessages,
@@ -89,6 +89,8 @@ import { ALLOWED_COLORS, MAX_STROKES, PEN_WIDTHS } from "@/types/protocol";
 export type SendMessageOptions = {
   replyTo?: ChatMessage | null;
   photoFile?: File | null;
+  /** The link whose preview the sender asked for. Omitted: no URL leaves E2EE. */
+  previewUrl?: string | null;
 };
 
 type RoomContextValue = {
@@ -272,6 +274,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
           roomLocator: creds.roomLocator,
           admissionVerifier: creds.admissionVerifier,
           participantId: creds.participantId,
+          deviceToken: creds.deviceToken,
         },
         ids,
         { keepalive: options?.keepalive ?? true },
@@ -370,6 +373,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
             roomLocator: creds.roomLocator,
             admissionVerifier: creds.admissionVerifier,
             participantId: creds.participantId,
+            deviceToken: creds.deviceToken,
           },
           wire.id,
         );
@@ -446,6 +450,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
           roomLocator: creds.roomLocator,
           admissionVerifier: creds.admissionVerifier,
           participantId: creds.participantId,
+          deviceToken: creds.deviceToken,
         },
         wire.id,
       );
@@ -511,6 +516,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         roomLocator: creds.roomLocator,
         admissionVerifier: creds.admissionVerifier,
         participantId: creds.participantId,
+        deviceToken: creds.deviceToken,
       });
 
       // Re-verify lock & visibility after network round-trip so messages are
@@ -838,6 +844,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
                 roomLocator: creds.roomLocator,
                 admissionVerifier: creds.admissionVerifier,
                 participantId: creds.participantId,
+                deviceToken: creds.deviceToken,
               },
               uploadedId,
             );
@@ -878,6 +885,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
                 roomLocator: creds.roomLocator,
                 admissionVerifier: creds.admissionVerifier,
                 participantId: creds.participantId,
+                deviceToken: creds.deviceToken,
               },
               uploadedId,
             );
@@ -928,6 +936,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
                   roomLocator: creds.roomLocator,
                   admissionVerifier: creds.admissionVerifier,
                   participantId: creds.participantId,
+                  deviceToken: creds.deviceToken,
                 },
                 uploadedId,
               );
@@ -949,6 +958,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
                 roomLocator: creds.roomLocator,
                 admissionVerifier: creds.admissionVerifier,
                 participantId: creds.participantId,
+                deviceToken: creds.deviceToken,
               },
               uploadedId,
             );
@@ -1176,6 +1186,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         roomLocator: creds.roomLocator,
         admissionVerifier: creds.admissionVerifier,
         participantId: creds.participantId,
+        deviceToken: creds.deviceToken,
       };
 
       const pushSub = await ensurePushSubscription();
@@ -1203,6 +1214,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         roomLocator: creds.roomLocator,
         admissionVerifier: creds.admissionVerifier,
         participantId: creds.participantId,
+        deviceToken: creds.deviceToken,
         contentEncryptionKey: creds.contentEncryptionKey,
         wsUrl: getWsUrl(),
         callbacks: {
@@ -1309,6 +1321,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
           roomLocator: creds.roomLocator,
           admissionVerifier: creds.admissionVerifier,
           participantId: creds.participantId,
+          deviceToken: creds.deviceToken,
         });
         if (!cancelled && status.complete) {
           setInviteCode(null);
@@ -1337,6 +1350,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
           roomLocator: creds.roomLocator,
           admissionVerifier: creds.admissionVerifier,
           participantId: creds.participantId,
+          deviceToken: creds.deviceToken,
         },
         uploadedId,
       );
@@ -1387,6 +1401,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         roomLocator: creds.roomLocator,
         admissionVerifier: creds.admissionVerifier,
         participantId: creds.participantId,
+        deviceToken: creds.deviceToken,
       };
 
       const photoFile = options?.photoFile ?? null;
@@ -1417,6 +1432,10 @@ export function RoomProvider({ children }: { children: ReactNode }) {
               setError("写真のサイズが大きすぎます。別の写真をお試しください");
             } else if (upload.error.includes("Media storage full")) {
               setError("未読の写真が上限に達しました。相手が確認するまでお待ちください");
+            } else if (upload.error.includes("Pair not complete")) {
+              setError("相手が参加するまで写真は送れません");
+            } else if (upload.error.includes("Daily quota exceeded")) {
+              setError("写真の送信が今日の上限に達しました。明日以降にもう一度お試しください");
             } else if (upload.error.includes("Device not paired")) {
               setError("この端末のペアリングが確認できませんでした");
             } else if (upload.status === 429 || upload.error.includes("Rate limited")) {
@@ -1453,12 +1472,12 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // Fetch OGP preview on the sender side when the message contains a URL,
+      // Fetch the OGP preview on the sender side, only when the sender opted in,
       // then bundle it inside the E2EE payload so the peer never contacts external hosts.
       let wireLinkPreview: WireLinkPreview | undefined;
-      const firstUrl = !photoFile ? extractFirstLinkUrl(text) : null;
-      if (firstUrl) {
-        const fetchedPreview = await fetchWireLinkPreview(pairCreds, firstUrl);
+      const previewUrl = !photoFile ? resolvePreviewUrl(text, options?.previewUrl) : null;
+      if (previewUrl) {
+        const fetchedPreview = await fetchWireLinkPreview(pairCreds, previewUrl);
         if (!isSessionStillActive()) {
           if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
           return false;
@@ -1574,6 +1593,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       roomLocator: creds.roomLocator,
       admissionVerifier: creds.admissionVerifier,
       participantId: creds.participantId,
+      deviceToken: creds.deviceToken,
     });
   }, []);
 
@@ -1584,6 +1604,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       roomLocator: creds.roomLocator,
       admissionVerifier: creds.admissionVerifier,
       participantId: creds.participantId,
+      deviceToken: creds.deviceToken,
     });
   }, []);
 
@@ -1624,6 +1645,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
           roomLocator: creds.roomLocator,
           admissionVerifier: creds.admissionVerifier,
           participantId: creds.participantId,
+          deviceToken: creds.deviceToken,
         },
         sub,
       );
@@ -1643,6 +1665,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
           roomLocator: creds.roomLocator,
           admissionVerifier: creds.admissionVerifier,
           participantId: creds.participantId,
+          deviceToken: creds.deviceToken,
         },
         null,
       );
@@ -1660,6 +1683,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         roomLocator: creds.roomLocator,
         admissionVerifier: creds.admissionVerifier,
         participantId: creds.participantId,
+        deviceToken: creds.deviceToken,
       });
       if (res.ok) {
         return { ok: true, message: "テスト通知を送信しました" };
@@ -1687,6 +1711,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         roomLocator: creds.roomLocator,
         admissionVerifier: creds.admissionVerifier,
         participantId: creds.participantId,
+        deviceToken: creds.deviceToken,
       },
       target,
     );
@@ -1723,6 +1748,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       roomLocator: creds.roomLocator,
       admissionVerifier: creds.admissionVerifier,
       participantId: creds.participantId,
+      deviceToken: creds.deviceToken,
     };
     setCanvasPhotoBusy(true);
     let previewUrl: string | undefined;
@@ -1842,6 +1868,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
           roomLocator: creds.roomLocator,
           admissionVerifier: creds.admissionVerifier,
           participantId: creds.participantId,
+          deviceToken: creds.deviceToken,
         },
         uploadedId,
       );
