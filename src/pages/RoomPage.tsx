@@ -334,6 +334,35 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
   }, [shellRef]);
 }
 
+/** True while the embedded video covers the whole screen, chat included. */
+function useFullscreen(): boolean {
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    const sync = () => setFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+  return fullscreen;
+}
+
+/** About one message bubble; below this nothing in the list can be read. */
+const MIN_READABLE_LIST_PX = 40;
+
+/** Whether the message list has room to show at least one message. */
+function useReadableList() {
+  const [list, setList] = useState<HTMLDivElement | null>(null);
+  const [readable, setReadable] = useState(true);
+  useEffect(() => {
+    if (!list || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      setReadable(entry.contentRect.height >= MIN_READABLE_LIST_PX);
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [list]);
+  return { listRef: setList, readable };
+}
+
 export function RoomPage() {
   const navigate = useNavigate();
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -342,6 +371,8 @@ export function RoomPage() {
   const { mode: themeMode, setTheme } = useTheme();
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [canvasOpen, setCanvasOpen] = useState(false);
+  const fullscreen = useFullscreen();
+  const { listRef, readable } = useReadableList();
   const [toast, setToast] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [replaceCode, setReplaceCode] = useState<string | null>(null);
@@ -453,10 +484,14 @@ export function RoomPage() {
     }
   }, [unlocked]);
 
+  // Messages count as read (and are deleted from the server) only while the
+  // chat can actually be read: not behind the canvas, the settings sheet or a
+  // fullscreen video, and not squeezed away by the keyboard and the composer.
+  const chatVisible = !canvasOpen && !settingsOpen && !fullscreen && readable;
   useEffect(() => {
-    setChatVisible(!canvasOpen && !watchOpen);
+    setChatVisible(chatVisible);
     return () => setChatVisible(true);
-  }, [canvasOpen, watchOpen, setChatVisible]);
+  }, [chatVisible, setChatVisible]);
 
   useEffect(() => {
     if (watchOpen) setCanvasOpen(false);
@@ -657,9 +692,17 @@ export function RoomPage() {
     messageTextareaRef.current?.focus();
   };
 
+  const sharedVideo = watchInvite ? null : watchPlayback;
+  const watching = watchOpen && sharedVideo !== null;
+  const watchLabel = watching
+    ? "動画をしまう"
+    : watchOpen
+      ? "いっしょに見るを閉じる"
+      : "いっしょに見る";
+
   return (
     <div ref={shellRef} className={styles.shell}>
-      <div className={styles.layout}>
+      <div className={`${styles.layout} ${watching ? styles.layoutWatching : ""}`}>
         <header className={styles.header}>
           <div className={styles.headerLeft}>
             <span
@@ -703,10 +746,10 @@ export function RoomPage() {
                 }
                 setWatchOpen(true);
               }}
-              aria-label={watchOpen ? "チャットに戻る" : "いっしょに見る"}
-              title={watchOpen ? "チャットに戻る" : "いっしょに見る"}
+              aria-label={watchLabel}
+              title={watchLabel}
             >
-              {watchOpen ? <MessageIcon size={19} /> : <PlayIcon size={18} />}
+              <PlayIcon size={18} />
             </button>
             <button
               type="button"
@@ -780,15 +823,7 @@ export function RoomPage() {
             </div>
           )}
 
-          {watchOpen ? (
-            <WatchPanel
-              playback={watchInvite ? null : watchPlayback}
-              disabled={!isOnline}
-              onOpen={(videoId) => void openWatch(videoId)}
-              onControl={(next) => void controlWatch(next)}
-              onClose={() => void closeWatch()}
-            />
-          ) : canvasOpen ? (
+          {canvasOpen ? (
             <div className={styles.canvasPanel}>
               <DrawingToolbar
                 color={penColor}
@@ -821,16 +856,34 @@ export function RoomPage() {
               />
             </div>
           ) : (
-            <>
-              <MessageList messages={messages} onReply={canChat ? handleReplyToMessage : undefined} />
-              <MessageInput
-                onSend={sendMessage}
-                replyTarget={replyTarget}
-                onCancelReply={clearReplyTarget}
-                textareaRef={messageTextareaRef}
-                disabled={!canChat}
-              />
-            </>
+            <div className={`${styles.room} ${watching ? styles.roomWatching : ""}`}>
+              {watchOpen && (
+                <div className={styles.watch}>
+                  <WatchPanel
+                    playback={sharedVideo}
+                    disabled={!isOnline}
+                    onOpen={(videoId) => void openWatch(videoId)}
+                    onControl={(next) => void controlWatch(next)}
+                    onClose={() => void closeWatch()}
+                  />
+                </div>
+              )}
+              <div className={styles.chat}>
+                <div ref={listRef} className={styles.messages}>
+                  <MessageList
+                    messages={messages}
+                    onReply={canChat ? handleReplyToMessage : undefined}
+                  />
+                </div>
+                <MessageInput
+                  onSend={sendMessage}
+                  replyTarget={replyTarget}
+                  onCancelReply={clearReplyTarget}
+                  textareaRef={messageTextareaRef}
+                  disabled={!canChat}
+                />
+              </div>
+            </div>
           )}
         </main>
 

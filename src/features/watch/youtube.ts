@@ -45,13 +45,22 @@ export function parseYoutubeVideoId(raw: string): string | null {
   return null;
 }
 
-export function youtubeEmbedUrl(videoId: string, origin: string): string {
+/**
+ * Pass allowFullscreen: false where the page cannot tell that the video went
+ * fullscreen, so that messages nobody can see are never counted as read.
+ */
+export function youtubeEmbedUrl(
+  videoId: string,
+  origin: string,
+  { allowFullscreen }: { allowFullscreen: boolean },
+): string {
   const params = new URLSearchParams({
     enablejsapi: "1",
     playsinline: "1",
     rel: "0",
     modestbranding: "1",
     origin,
+    ...(allowFullscreen ? {} : { fs: "0" }),
   });
   return `https://www.youtube-nocookie.com/embed/${videoId}?${params.toString()}`;
 }

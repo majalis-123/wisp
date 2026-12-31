@@ -3,6 +3,7 @@ import { MessageInput } from "@/components/room/MessageInput";
 import { DrawingCanvas } from "@/components/canvas/DrawingCanvas";
 import { DrawingToolbar } from "@/components/canvas/DrawingToolbar";
 import { MessageList } from "@/components/canvas/FloatingMessage";
+import { WatchPanel } from "@/components/watch/WatchPanel";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import {
@@ -152,9 +153,10 @@ export function DecoyRoomPage() {
                 setCanvasOpen(false);
                 setWatchOpen((v) => !v);
               }}
-              aria-label={watchOpen ? "チャットに戻る" : "いっしょに見る"}
+              aria-label={watchOpen ? "いっしょに見るを閉じる" : "いっしょに見る"}
+              title={watchOpen ? "いっしょに見るを閉じる" : "いっしょに見る"}
             >
-              {watchOpen ? <MessageIcon size={19} /> : <PlayIcon size={18} />}
+              <PlayIcon size={18} />
             </button>
             <button
               type="button"
@@ -185,13 +187,7 @@ export function DecoyRoomPage() {
         )}
 
         <main className={styles.main}>
-          {watchOpen ? (
-            <div className={styles.canvasPanel} style={{ padding: 20, justifyContent: "center" }}>
-              <p style={{ margin: 0, color: "var(--text-muted)", lineHeight: 1.6 }}>
-                相手がオフラインのため、いっしょに見るは使えません。
-              </p>
-            </div>
-          ) : canvasOpen ? (
+          {canvasOpen ? (
             <div className={styles.canvasPanel}>
               <DrawingToolbar
                 color={penColor}
@@ -223,21 +219,37 @@ export function DecoyRoomPage() {
               />
             </div>
           ) : (
-            <>
-              <MessageList
-                messages={messages}
-                onReply={(msg) => {
-                  setReplyTarget(msg);
-                  messageTextareaRef.current?.focus();
-                }}
-              />
-              <MessageInput
-                onSend={sendMessage}
-                replyTarget={replyTarget}
-                onCancelReply={() => setReplyTarget(null)}
-                textareaRef={messageTextareaRef}
-              />
-            </>
+            <div className={styles.room}>
+              {/* Same panel the real room shows while the peer is offline. */}
+              {watchOpen && (
+                <div className={styles.watch}>
+                  <WatchPanel
+                    playback={null}
+                    disabled
+                    onOpen={() => undefined}
+                    onControl={() => undefined}
+                    onClose={() => setWatchOpen(false)}
+                  />
+                </div>
+              )}
+              <div className={styles.chat}>
+                <div className={styles.messages}>
+                  <MessageList
+                    messages={messages}
+                    onReply={(msg) => {
+                      setReplyTarget(msg);
+                      messageTextareaRef.current?.focus();
+                    }}
+                  />
+                </div>
+                <MessageInput
+                  onSend={sendMessage}
+                  replyTarget={replyTarget}
+                  onCancelReply={() => setReplyTarget(null)}
+                  textareaRef={messageTextareaRef}
+                />
+              </div>
+            </div>
           )}
         </main>
 

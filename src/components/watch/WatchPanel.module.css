@@ -1,10 +1,26 @@
+/* Shares the room with the chat, so it only takes the height it needs and
+   gives way first when the keyboard leaves little space. */
 .panel {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 10px 12px calc(10px + var(--safe-bottom));
+  padding: 8px 12px 10px;
   gap: 8px;
+  overflow: hidden;
+}
+
+.playing {
+  padding: 0;
+  gap: 0;
+}
+
+.playing .toolbar {
+  padding: 4px 8px 4px 12px;
+}
+
+:global([data-keyboard-open="true"]) .playing .toolbar {
+  display: none;
 }
 
 .toolbar {
@@ -12,6 +28,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .title {
@@ -28,16 +45,22 @@
   padding: 6px 12px;
   font-size: 12px;
   font-weight: 700;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
 .empty {
-  flex: 1;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  gap: 10px;
-  padding: 12px 4px;
+  gap: 8px;
+}
+
+.startRow {
+  display: flex;
+  gap: 8px;
 }
 
 .lead {
@@ -47,8 +70,25 @@
   line-height: 1.55;
 }
 
+:global([data-keyboard-open="true"]) .panel:focus-within .lead {
+  display: none;
+}
+
+/* Held sideways, the keyboard leaves room for little more than the field. */
+@media (orientation: landscape) {
+  :global([data-keyboard-open="true"]) .panel:focus-within {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  :global([data-keyboard-open="true"]) .panel:focus-within .toolbar {
+    display: none;
+  }
+}
+
 .input {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   min-height: 44px;
   border-radius: 14px;
   border: 1px solid var(--input-border);
@@ -65,7 +105,9 @@
 }
 
 .startBtn {
+  flex-shrink: 0;
   min-height: 44px;
+  padding: 0 16px;
   border: none;
   border-radius: 999px;
   background: var(--btn-primary-bg);
@@ -80,21 +122,20 @@
 }
 
 .stage {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   position: relative;
+  flex: 0 1 auto;
+  width: 100%;
+  min-height: 0;
+  aspect-ratio: 16 / 9;
+  background: #000;
 }
 
 .frame {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  flex: 1;
-  min-height: 220px;
+  height: 100%;
   border: 0;
-  border-radius: 16px;
-  background: #000;
 }
 
 /* Sits just above YouTube's own play button and lets taps through to it. */

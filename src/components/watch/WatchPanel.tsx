@@ -264,9 +264,16 @@ export function WatchPanel({
   };
 
   return (
-    <div className={styles.panel}>
+    <section
+      className={`${styles.panel} ${videoId ? styles.playing : ""}`}
+      aria-label="いっしょに見る"
+    >
       <div className={styles.toolbar}>
-        <p className={styles.title}>いっしょに見る</p>
+        {videoId ? (
+          <p className={styles.hint}>再生・停止・シークは相手にも届きます</p>
+        ) : (
+          <p className={styles.title}>いっしょに見る</p>
+        )}
         <button type="button" className={styles.closeBtn} onClick={onClose}>
           閉じる
         </button>
@@ -277,29 +284,39 @@ export function WatchPanel({
           <p className={styles.lead}>
             YouTube のリンクを貼ると、ふたりで同じ動画を再生できます。再生すると端末が YouTube に接続します。
           </p>
-          <input
-            className={styles.input}
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://youtu.be/..."
-            disabled={disabled}
-          />
+          <div className={styles.startRow}>
+            <input
+              className={styles.input}
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://youtu.be/..."
+              aria-label="YouTube のリンク"
+              disabled={disabled}
+            />
+            <button
+              type="button"
+              className={styles.startBtn}
+              // Losing focus here would move the button before the tap lands.
+              data-keep-keyboard="true"
+              onPointerDown={(e) => e.preventDefault()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleStart}
+              disabled={disabled}
+            >
+              再生をはじめる
+            </button>
+          </div>
           {error && <p className={styles.error}>{error}</p>}
-          <button
-            type="button"
-            className={styles.startBtn}
-            onClick={handleStart}
-            disabled={disabled}
-          >
-            再生をはじめる
-          </button>
         </div>
       ) : (
         <div className={styles.stage}>
           <iframe
             ref={iframeRef}
             className={styles.frame}
-            src={youtubeEmbedUrl(videoId, window.location.origin)}
+            src={youtubeEmbedUrl(videoId, window.location.origin, {
+              // iPhones play fullscreen video natively and never tell the page.
+              allowFullscreen: Boolean(document.fullscreenEnabled),
+            })}
             title="YouTube 同時視聴"
             allow="autoplay; encrypted-media; picture-in-picture"
             referrerPolicy="strict-origin-when-cross-origin"
@@ -309,11 +326,8 @@ export function WatchPanel({
           {/* Not a button: iOS may refuse or hang playback started from outside
               the embed, so the tap has to reach YouTube's own play button. */}
           {needsTap && <p className={styles.tapHint}>タップして再生</p>}
-          <p className={styles.hint}>
-            再生・停止・シークは相手にも届きます。動画の再生自体は YouTube 側で行われます。
-          </p>
         </div>
       )}
-    </div>
+    </section>
   );
 }

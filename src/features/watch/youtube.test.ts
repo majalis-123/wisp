@@ -25,11 +25,21 @@ describe("parseYoutubeVideoId", () => {
 
 describe("youtubeEmbedUrl", () => {
   it("uses the nocookie embed host and JS API flags", () => {
-    const url = youtubeEmbedUrl("dQw4w9WgXcQ", "https://secret-room.example");
+    const url = youtubeEmbedUrl("dQw4w9WgXcQ", "https://secret-room.example", {
+      allowFullscreen: true,
+    });
     expect(url.startsWith("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?")).toBe(
       true,
     );
     expect(url).toContain("enablejsapi=1");
     expect(url).toContain("origin=https%3A%2F%2Fsecret-room.example");
+    expect(url).not.toContain("fs=0");
+  });
+
+  it("hides the fullscreen button where fullscreen cannot be detected", () => {
+    const url = youtubeEmbedUrl("dQw4w9WgXcQ", "https://secret-room.example", {
+      allowFullscreen: false,
+    });
+    expect(url).toContain("fs=0");
   });
 });
