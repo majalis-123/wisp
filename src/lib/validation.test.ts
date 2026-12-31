@@ -5,6 +5,8 @@ import {
   isValidWireLinkPreview,
   isValidWirePhotoMeta,
   isValidWireReplyReference,
+  isValidWatchPlayback,
+  isValidYoutubeVideoId,
   validateMessage,
 } from "@/lib/validation";
 
@@ -114,6 +116,27 @@ describe("received payload validation", () => {
     expect(isValidWirePhotoMeta({ ...valid, width: 0 })).toBe(false);
     expect(isValidWirePhotoMeta({ ...valid, id: "../etc/passwd" })).toBe(false);
     expect(isValidWirePhotoMeta({ ...valid, key: "short" })).toBe(false);
+  });
+
+  it("validates YouTube watch playback payloads", () => {
+    expect(isValidYoutubeVideoId("dQw4w9WgXcQ")).toBe(true);
+    expect(isValidYoutubeVideoId("short")).toBe(false);
+    expect(
+      isValidWatchPlayback({
+        videoId: "dQw4w9WgXcQ",
+        playing: true,
+        currentTime: 12.5,
+        updatedAt: Date.now(),
+      }),
+    ).toBe(true);
+    expect(
+      isValidWatchPlayback({
+        videoId: "dQw4w9WgXcQ",
+        playing: true,
+        currentTime: -1,
+        updatedAt: Date.now(),
+      }),
+    ).toBe(false);
   });
 
   it("validates received strokes", () => {

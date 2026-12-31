@@ -1,4 +1,5 @@
 const PIN_HASH_KEY = "letterhouse-lock-pin-hash";
+const DUMMY_PIN_HASH_KEY = "letterhouse-lock-alt-pin-hash";
 const LOCK_ENABLED_KEY = "letterhouse-lock-enabled";
 const LOCK_ATTEMPTS_KEY = "letterhouse-lock-attempts";
 
@@ -100,18 +101,58 @@ export async function setAppPin(pin: string): Promise<void> {
   if (!/^\d{4,8}$/.test(pin)) {
     throw new Error("PINは4〜8桁の数字にしてください");
   }
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const hash = await pbkdf2Hash(pin, salt);
-  localStorage.setItem(PIN_HASH_KEY, `v2:${toBase64Url(salt)}:${hash}`);
+  if (await matchesStoredPin(pin, localStorage.getItem(DUMMY_PIN_HASH_KEY))) {
+    throw new Error("別の番号を使ってください");
+  }
+  localStorage.setItem(PIN_HASH_KEY, await hashPin(pin));
   localStorage.setItem(LOCK_ENABLED_KEY, "1");
   saveAttemptState({ failures: 0, lockedUntil: 0 });
 }
 
 export type VerifyPinResult = {
   ok: boolean;
+  decoy?: boolean;
   lockoutSeconds?: number;
   remainingAttempts?: number;
 };
+
+async function hashPin(pin: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const hash = await pbkdf2Hash(pin, salt);
+  return `v2:${toBase64Url(salt)}:${hash}`;
+}
+
+async function matchesStoredPin(pin: string, stored: string | null): Promise<boolean> {
+  if (!stored) return false;
+  if (stored.startsWith("v2:")) {
+    const parts = stored.split(":");
+    if (parts.length !== 3) return false;
+    const salt = fromBase64Url(parts[1]);
+    const expected = parts[2];
+    const actual = await pbkdf2Hash(pin, salt);
+    return constantTimeEqual(actual, expected);
+  }
+  const legacy = await legacySha256Base64Url(`letterhouse-pin:${pin}`);
+  return constantTimeEqual(legacy, stored);
+}
+
+export function isDummyPinConfigured(): boolean {
+  return !!localStorage.getItem(DUMMY_PIN_HASH_KEY);
+}
+
+export async function setDummyPin(pin: string): Promise<void> {
+  if (!/^\d{4,8}$/.test(pin)) {
+    throw new Error("PINは4〜8桁の数字にしてください");
+  }
+  if (await matchesStoredPin(pin, localStorage.getItem(PIN_HASH_KEY))) {
+    throw new Error("いつものPINとは別の番号にしてください");
+  }
+  localStorage.setItem(DUMMY_PIN_HASH_KEY, await hashPin(pin));
+}
+
+export function clearDummyPin(): void {
+  localStorage.removeItem(DUMMY_PIN_HASH_KEY);
+}
 
 export async function verifyAppPinDetailed(pin: string): Promise<VerifyPinResult> {
   const remaining = getLockoutRemainingMs();
@@ -122,27 +163,21 @@ export async function verifyAppPinDetailed(pin: string): Promise<VerifyPinResult
   const stored = localStorage.getItem(PIN_HASH_KEY);
   if (!stored) return { ok: false };
 
-  let matched = false;
-  if (stored.startsWith("v2:")) {
-    const parts = stored.split(":");
-    if (parts.length === 3) {
-      const salt = fromBase64Url(parts[1]);
-      const expected = parts[2];
-      const actual = await pbkdf2Hash(pin, salt);
-      matched = constantTimeEqual(actual, expected);
-    }
-  } else {
-    // Legacy SHA-256 format: verify and transparently upgrade to salted PBKDF2.
-    const legacy = await legacySha256Base64Url(`letterhouse-pin:${pin}`);
-    matched = constantTimeEqual(legacy, stored);
-    if (matched) {
-      await setAppPin(pin);
-    }
-  }
+  const dummyStored = localStorage.getItem(DUMMY_PIN_HASH_KEY);
+  const matched = await matchesStoredPin(pin, stored);
+  const dummyMatched = dummyStored ? await matchesStoredPin(pin, dummyStored) : false;
 
   if (matched) {
+    if (!stored.startsWith("v2:")) {
+      await setAppPin(pin);
+    }
     saveAttemptState({ failures: 0, lockedUntil: 0 });
-    return { ok: true };
+    return { ok: true, decoy: false };
+  }
+
+  if (dummyMatched) {
+    saveAttemptState({ failures: 0, lockedUntil: 0 });
+    return { ok: true, decoy: true };
   }
 
   const prev = readAttemptState();
@@ -165,6 +200,7 @@ export async function verifyAppPin(pin: string): Promise<boolean> {
 
 export function clearAppLock(): void {
   localStorage.removeItem(PIN_HASH_KEY);
+  localStorage.removeItem(DUMMY_PIN_HASH_KEY);
   localStorage.removeItem(LOCK_ENABLED_KEY);
   localStorage.removeItem(LOCK_ATTEMPTS_KEY);
 }

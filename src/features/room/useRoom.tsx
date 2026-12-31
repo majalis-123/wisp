@@ -11,11 +11,13 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import type {
   AllowedColor,
+  CanvasPhoto,
   ChatMessage,
   ChatPhoto,
   ConnectionState,
   SessionCredentials,
   Stroke,
+  WatchPlayback,
   WireLinkPreview,
   WirePhotoMeta,
 } from "@/types/protocol";
@@ -36,6 +38,7 @@ import {
   ackEncryptedMessages,
   createPairingSession,
   createReplaceSession,
+  deleteEncryptedMedia,
   downloadEncryptedMedia,
   getPairingStatus,
   getPushStatus as fetchPushStatus,
@@ -74,9 +77,12 @@ import { generateId } from "@/lib/random";
 import {
   isValidReceivedMessage,
   isValidReceivedStroke,
+  isValidRevision,
+  isValidWatchPlayback,
   isValidWireLinkPreview,
   isValidWirePhotoMeta,
   isValidWireReplyReference,
+  isValidYoutubeVideoId,
 } from "@/lib/validation";
 import { ALLOWED_COLORS, MAX_STROKES, PEN_WIDTHS } from "@/types/protocol";
 
@@ -95,6 +101,13 @@ type RoomContextValue = {
   clearReplyTarget: () => void;
   strokes: Stroke[];
   liveStrokes: Stroke[];
+  canvasPhoto: CanvasPhoto | null;
+  canvasPhotoBusy: boolean;
+  watchPlayback: WatchPlayback | null;
+  watchOpen: boolean;
+  watchInvite: boolean;
+  setWatchOpen: (open: boolean) => void;
+  joinWatch: () => void;
   penColor: AllowedColor;
   penWidth: number;
   setPenColor: (color: AllowedColor) => void;
@@ -114,6 +127,11 @@ type RoomContextValue = {
   sendStroke: (stroke: Stroke) => Promise<void>;
   sendStrokePreview: (stroke: Stroke) => Promise<void>;
   undoLastStroke: () => Promise<void>;
+  setCanvasPhoto: (file: File) => Promise<void>;
+  clearCanvasPhoto: () => Promise<void>;
+  openWatch: (videoId: string) => Promise<void>;
+  controlWatch: (next: Omit<WatchPlayback, "updatedAt">) => Promise<void>;
+  closeWatch: () => Promise<void>;
   clearError: () => void;
   sessionId: string;
   inviteCode: string | null;
@@ -135,9 +153,11 @@ function getVisibilityState(): DocumentVisibilityState {
 export function RoomProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { unlocked } = useAppLock();
+  const { unlocked, decoyMode } = useAppLock();
   const unlockedRef = useRef(unlocked);
   unlockedRef.current = unlocked;
+  const decoyModeRef = useRef(decoyMode);
+  decoyModeRef.current = decoyMode;
 
   const clientRef = useRef<RoomClient | null>(null);
   const sessionRef = useRef<SessionCredentials | null>(null);
@@ -147,6 +167,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   const mediaUrlCacheRef = useRef<Map<string, string>>(new Map());
   const mediaInFlightRef = useRef<Set<string>>(new Set());
   const mediaEpochRef = useRef<number>(0);
+  const canvasPhotoIdRef = useRef<string | null>(null);
   const chatVisibleRef = useRef(true);
   const messagesRef = useRef<ChatMessage[]>([]);
   const restoreAttemptedRef = useRef(false);
@@ -159,6 +180,22 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [liveStrokes, setLiveStrokes] = useState<Stroke[]>([]);
+  const [canvasPhoto, setCanvasPhotoState] = useState<CanvasPhoto | null>(null);
+  const [canvasPhotoBusy, setCanvasPhotoBusy] = useState(false);
+  const [watchPlayback, setWatchPlayback] = useState<WatchPlayback | null>(null);
+  const [watchOpen, setWatchOpen] = useState(false);
+  const [watchInvite, setWatchInvite] = useState(false);
+  const watchPlaybackRef = useRef<WatchPlayback | null>(null);
+  watchPlaybackRef.current = watchPlayback;
+  const watchOpenRef = useRef(false);
+  watchOpenRef.current = watchOpen;
+  const watchJoinedRef = useRef(false);
+  const watchClosedRef = useRef(false);
+  const watchEpochRef = useRef(0);
+  const canvasPhotoWireRef = useRef<WirePhotoMeta | null>(null);
+  const canvasRevisionRef = useRef(0);
+  const canvasClearedRef = useRef(true);
+  const uploadedCanvasMediaIdRef = useRef<string | null>(null);
   const [penColor, setPenColor] = useState<AllowedColor>(ALLOWED_COLORS[0]);
   const [penWidth, setPenWidth] = useState<number>(PEN_WIDTHS[1]);
   const [sessionId, setSessionId] = useState("");
@@ -201,6 +238,13 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     setReplyTarget(null);
     setStrokes([]);
     setLiveStrokes([]);
+    canvasPhotoIdRef.current = null;
+    setCanvasPhotoState(null);
+    setCanvasPhotoBusy(false);
+    setWatchPlayback(null);
+    setWatchOpen(false);
+    setWatchInvite(false);
+    watchJoinedRef.current = false;
     seenAsyncIdsRef.current.clear();
     viewedPeerMessagesRef.current.clear();
   }, [revokeAllMediaUrls]);
@@ -366,6 +410,88 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     },
     [updatePhotoState],
   );
+
+  const loadCanvasPhoto = useCallback(async (wire: WirePhotoMeta) => {
+    const creds = sessionRef.current;
+    if (!creds) return;
+    canvasPhotoIdRef.current = wire.id;
+
+    const cached = mediaUrlCacheRef.current.get(wire.id);
+    if (cached) {
+      setCanvasPhotoState({
+        id: wire.id,
+        mime: wire.mime,
+        width: wire.width,
+        height: wire.height,
+        size: wire.size,
+        status: "ready",
+        objectUrl: cached,
+      });
+      return;
+    }
+
+    setCanvasPhotoState({
+      id: wire.id,
+      mime: wire.mime,
+      width: wire.width,
+      height: wire.height,
+      size: wire.size,
+      status: "loading",
+    });
+
+    const epoch = mediaEpochRef.current;
+    try {
+      const result = await downloadEncryptedMedia(
+        {
+          roomLocator: creds.roomLocator,
+          admissionVerifier: creds.admissionVerifier,
+          participantId: creds.participantId,
+        },
+        wire.id,
+      );
+      if (
+        mediaEpochRef.current !== epoch ||
+        !unlockedRef.current ||
+        canvasPhotoIdRef.current !== wire.id
+      ) {
+        return;
+      }
+      if (!result.ok) {
+        setCanvasPhotoState((prev) =>
+          prev?.id === wire.id
+            ? { ...prev, status: result.notFound ? "expired" : "error" }
+            : prev,
+        );
+        return;
+      }
+      const blob = await decryptPhotoBytes(result.data, wire.key, wire.iv, wire.mime);
+      const objectUrl = URL.createObjectURL(blob);
+      if (
+        mediaEpochRef.current !== epoch ||
+        !unlockedRef.current ||
+        canvasPhotoIdRef.current !== wire.id
+      ) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+      mediaUrlCacheRef.current.set(wire.id, objectUrl);
+      setCanvasPhotoState({
+        id: wire.id,
+        mime: wire.mime,
+        width: wire.width,
+        height: wire.height,
+        size: wire.size,
+        status: "ready",
+        objectUrl,
+      });
+    } catch {
+      if (canvasPhotoIdRef.current === wire.id) {
+        setCanvasPhotoState((prev) =>
+          prev?.id === wire.id ? { ...prev, status: "error" } : prev,
+        );
+      }
+    }
+  }, []);
 
   const pullAsyncMessages = useCallback(async () => {
     const creds = sessionRef.current;
@@ -546,6 +672,47 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    if (decoyMode) {
+      setInviteCode(null);
+      clearVisibleContent();
+      if (clientRef.current) {
+        clientRef.current.pause();
+      }
+      setRestoringSession(false);
+      return;
+    }
+
+    const creds = sessionRef.current;
+    if (creds) {
+      try {
+        if (!canvasPhotoWireRef.current) {
+          const storedWire = sessionStorage.getItem(`wisp_canvas_wire_${creds.roomLocator}`);
+          if (storedWire) {
+            const parsed = JSON.parse(storedWire) as unknown;
+            if (isValidWirePhotoMeta(parsed)) {
+              canvasPhotoWireRef.current = parsed;
+              canvasClearedRef.current = false;
+            }
+          }
+        }
+        if (canvasPhotoWireRef.current) {
+          void loadCanvasPhoto(canvasPhotoWireRef.current);
+        }
+        if (!watchClosedRef.current && !watchPlaybackRef.current) {
+          const storedWatch = sessionStorage.getItem(`wisp_watch_playback_${creds.roomLocator}`);
+          if (storedWatch) {
+            const parsed = JSON.parse(storedWatch) as WatchPlayback;
+            if (isValidWatchPlayback(parsed)) {
+              setWatchPlayback({ ...parsed, updatedAt: Date.now() });
+              setWatchInvite(true);
+            }
+          }
+        }
+      } catch {
+        /* ignore corrupt session cache */
+      }
+    }
+
     if (sessionRef.current && clientRef.current && !clientRef.current.isActive()) {
       clientRef.current.connect();
     }
@@ -560,11 +727,37 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       const timer = setInterval(() => void pullAsyncMessages(), 4000);
       return () => clearInterval(timer);
     }
-  }, [unlocked, connectionState, pullAsyncMessages, ackViewedPeerMessages, clearVisibleContent]);
+  }, [unlocked, decoyMode, connectionState, pullAsyncMessages, ackViewedPeerMessages, clearVisibleContent, loadCanvasPhoto]);
+
+  useEffect(() => {
+    const requestSessionSync = () => {
+      if (!unlockedRef.current || decoyModeRef.current || getVisibilityState() !== "visible") return;
+      if (!clientRef.current?.isActive()) return;
+      void clientRef.current.sendEncryptedEvent({ type: "watch-sync-request" });
+      void clientRef.current.sendEncryptedEvent({ type: "canvas-sync-request" });
+    };
+    document.addEventListener("visibilitychange", requestSessionSync);
+    return () => document.removeEventListener("visibilitychange", requestSessionSync);
+  }, []);
 
   const handleRoomEvent = useCallback(
     (event: import("@/types/protocol").RoomEvent, peerSessionId: string) => {
-      if (!unlockedRef.current || getVisibilityState() !== "visible") return;
+      if (!unlockedRef.current) return;
+      const visible = getVisibilityState() === "visible";
+      const sessionEvent =
+        event.type === "canvas-photo" ||
+        event.type === "canvas-photo-clear" ||
+        event.type === "canvas-sync-request" ||
+        event.type === "canvas-sync" ||
+        event.type === "watch-open" ||
+        event.type === "watch-control" ||
+        event.type === "watch-close" ||
+        event.type === "watch-sync-request" ||
+        event.type === "watch-sync" ||
+        event.type === "stroke" ||
+        event.type === "stroke-preview" ||
+        event.type === "undo";
+      if (!visible && !sessionEvent) return;
       switch (event.type) {
         case "message": {
           if (event.replyTo !== undefined && !isValidWireReplyReference(event.replyTo)) return;
@@ -616,12 +809,303 @@ export function RoomProvider({ children }: { children: ReactNode }) {
           setStrokes((prev) => prev.filter((s) => s.id !== event.strokeId));
           setLiveStrokes((prev) => prev.filter((s) => s.id !== event.strokeId));
           break;
+        case "canvas-photo": {
+          if (!isValidWirePhotoMeta(event.photo) || !isValidRevision(event.revision)) return;
+          if (event.revision < canvasRevisionRef.current) return;
+          canvasRevisionRef.current = event.revision;
+          const credsForRev = sessionRef.current;
+          if (credsForRev) {
+            try {
+              sessionStorage.setItem(
+                `wisp_canvas_rev_${credsForRev.roomLocator}`,
+                String(event.revision),
+              );
+              sessionStorage.setItem(`wisp_canvas_cleared_${credsForRev.roomLocator}`, "0");
+              sessionStorage.setItem(
+                `wisp_canvas_wire_${credsForRev.roomLocator}`,
+                JSON.stringify(event.photo),
+              );
+            } catch {
+              /* ignore */
+            }
+          }
+          const uploadedId = uploadedCanvasMediaIdRef.current;
+          const creds = sessionRef.current;
+          if (creds && uploadedId && uploadedId !== event.photo.id) {
+            uploadedCanvasMediaIdRef.current = null;
+            void deleteEncryptedMedia(
+              {
+                roomLocator: creds.roomLocator,
+                admissionVerifier: creds.admissionVerifier,
+                participantId: creds.participantId,
+              },
+              uploadedId,
+            );
+          }
+          canvasPhotoWireRef.current = event.photo;
+          canvasClearedRef.current = false;
+          void loadCanvasPhoto(event.photo);
+          break;
+        }
+        case "canvas-photo-clear": {
+          if (!isValidRevision(event.revision)) return;
+          if (event.revision < canvasRevisionRef.current) return;
+          canvasRevisionRef.current = event.revision;
+          const credsForRev = sessionRef.current;
+          if (credsForRev) {
+            try {
+              sessionStorage.setItem(
+                `wisp_canvas_rev_${credsForRev.roomLocator}`,
+                String(event.revision),
+              );
+              sessionStorage.removeItem(`wisp_canvas_media_${credsForRev.roomLocator}`);
+              sessionStorage.removeItem(`wisp_canvas_wire_${credsForRev.roomLocator}`);
+              sessionStorage.setItem(`wisp_canvas_cleared_${credsForRev.roomLocator}`, "1");
+            } catch {
+              /* ignore */
+            }
+          }
+          const uploadedId = uploadedCanvasMediaIdRef.current;
+          const creds = sessionRef.current;
+          canvasPhotoIdRef.current = null;
+          canvasPhotoWireRef.current = null;
+          canvasClearedRef.current = true;
+          uploadedCanvasMediaIdRef.current = null;
+          setCanvasPhotoState(null);
+          if (creds && uploadedId) {
+            void deleteEncryptedMedia(
+              {
+                roomLocator: creds.roomLocator,
+                admissionVerifier: creds.admissionVerifier,
+                participantId: creds.participantId,
+              },
+              uploadedId,
+            );
+          }
+          break;
+        }
+        case "canvas-sync-request":
+          if (!canvasPhotoWireRef.current && !canvasClearedRef.current) break;
+          void clientRef.current?.sendEncryptedEvent({
+            type: "canvas-sync",
+            photo: canvasPhotoWireRef.current,
+            revision: canvasRevisionRef.current,
+          });
+          break;
+        case "canvas-sync": {
+          if (!isValidRevision(event.revision)) return;
+          if (event.revision < canvasRevisionRef.current) {
+            if (!canvasPhotoWireRef.current && !canvasClearedRef.current) break;
+            void clientRef.current?.sendEncryptedEvent({
+              type: "canvas-sync",
+              photo: canvasPhotoWireRef.current,
+              revision: canvasRevisionRef.current,
+            });
+            break;
+          }
+          canvasRevisionRef.current = event.revision;
+          if (event.photo === null) {
+            const uploadedId = uploadedCanvasMediaIdRef.current;
+            const creds = sessionRef.current;
+            canvasPhotoIdRef.current = null;
+            canvasPhotoWireRef.current = null;
+            canvasClearedRef.current = true;
+            uploadedCanvasMediaIdRef.current = null;
+            setCanvasPhotoState(null);
+            if (creds) {
+              try {
+                sessionStorage.removeItem(`wisp_canvas_media_${creds.roomLocator}`);
+                sessionStorage.removeItem(`wisp_canvas_wire_${creds.roomLocator}`);
+                sessionStorage.setItem(`wisp_canvas_rev_${creds.roomLocator}`, String(event.revision));
+                sessionStorage.setItem(`wisp_canvas_cleared_${creds.roomLocator}`, "1");
+              } catch {
+                /* ignore */
+              }
+            }
+            if (creds && uploadedId) {
+              void deleteEncryptedMedia(
+                {
+                  roomLocator: creds.roomLocator,
+                  admissionVerifier: creds.admissionVerifier,
+                  participantId: creds.participantId,
+                },
+                uploadedId,
+              );
+            }
+            break;
+          }
+          if (!isValidWirePhotoMeta(event.photo)) return;
+          const uploadedId = uploadedCanvasMediaIdRef.current;
+          const creds = sessionRef.current;
+          if (creds && uploadedId && uploadedId !== event.photo.id) {
+            uploadedCanvasMediaIdRef.current = null;
+            try {
+              sessionStorage.removeItem(`wisp_canvas_media_${creds.roomLocator}`);
+            } catch {
+              /* ignore */
+            }
+            void deleteEncryptedMedia(
+              {
+                roomLocator: creds.roomLocator,
+                admissionVerifier: creds.admissionVerifier,
+                participantId: creds.participantId,
+              },
+              uploadedId,
+            );
+          }
+          canvasPhotoWireRef.current = event.photo;
+          canvasClearedRef.current = false;
+          if (creds) {
+            try {
+              sessionStorage.setItem(`wisp_canvas_wire_${creds.roomLocator}`, JSON.stringify(event.photo));
+              sessionStorage.setItem(`wisp_canvas_cleared_${creds.roomLocator}`, "0");
+              sessionStorage.setItem(`wisp_canvas_rev_${creds.roomLocator}`, String(event.revision));
+            } catch {
+              /* ignore */
+            }
+          }
+          void loadCanvasPhoto(event.photo);
+          break;
+        }
+        case "watch-open":
+          if (!isValidYoutubeVideoId(event.videoId) || !isValidRevision(event.epoch)) return;
+          if (event.epoch < watchEpochRef.current) return;
+          watchEpochRef.current = event.epoch;
+          const opened: WatchPlayback = {
+            videoId: event.videoId,
+            playing: false,
+            currentTime: 0,
+            updatedAt: Date.now(),
+          };
+          setWatchPlayback(opened);
+          const creds = sessionRef.current;
+          if (creds) {
+            try {
+              sessionStorage.setItem(`wisp_watch_playback_${creds.roomLocator}`, JSON.stringify(opened));
+              sessionStorage.setItem(`wisp_watch_epoch_${creds.roomLocator}`, String(event.epoch));
+              sessionStorage.setItem(`wisp_watch_closed_${creds.roomLocator}`, "0");
+            } catch {
+              /* ignore */
+            }
+          }
+          if (!watchJoinedRef.current) setWatchInvite(true);
+          watchClosedRef.current = false;
+          break;
+        case "watch-control":
+          if (watchClosedRef.current) return;
+          if (!isValidWatchPlayback(event)) return;
+          const controlled: WatchPlayback = {
+            videoId: event.videoId,
+            playing: event.playing,
+            currentTime: event.currentTime,
+            updatedAt: Date.now(),
+          };
+          setWatchPlayback(controlled);
+          const controlCreds = sessionRef.current;
+          if (controlCreds) {
+            try {
+              sessionStorage.setItem(
+                `wisp_watch_playback_${controlCreds.roomLocator}`,
+                JSON.stringify(controlled),
+              );
+            } catch {
+              /* ignore */
+            }
+          }
+          if (!watchJoinedRef.current) setWatchInvite(true);
+          watchClosedRef.current = false;
+          break;
+        case "watch-close":
+          if (!isValidRevision(event.epoch)) return;
+          if (event.epoch < watchEpochRef.current) return;
+          watchEpochRef.current = event.epoch;
+          setWatchPlayback(null);
+          setWatchOpen(false);
+          setWatchInvite(false);
+          watchJoinedRef.current = false;
+          watchClosedRef.current = true;
+          const closeCreds = sessionRef.current;
+          if (closeCreds) {
+            try {
+              sessionStorage.setItem(`wisp_watch_epoch_${closeCreds.roomLocator}`, String(event.epoch));
+              sessionStorage.setItem(`wisp_watch_closed_${closeCreds.roomLocator}`, "1");
+              sessionStorage.removeItem(`wisp_watch_playback_${closeCreds.roomLocator}`);
+            } catch {
+              /* ignore */
+            }
+          }
+          break;
+        case "watch-sync-request": {
+          const current = watchPlaybackRef.current;
+          const elapsed =
+            current?.playing === true
+              ? Math.max(0, (Date.now() - current.updatedAt) / 1000)
+              : 0;
+          void clientRef.current?.sendEncryptedEvent({
+            type: "watch-sync",
+            videoId: current?.videoId ?? null,
+            playing: current?.playing ?? false,
+            currentTime: (current?.currentTime ?? 0) + elapsed,
+            updatedAt: Date.now(),
+            closed: watchClosedRef.current && !current,
+            epoch: watchEpochRef.current,
+          });
+          break;
+        }
+        case "watch-sync":
+          if (!isValidRevision(event.epoch)) return;
+          if (event.epoch < watchEpochRef.current) return;
+          watchEpochRef.current = Math.max(watchEpochRef.current, event.epoch);
+          if (event.closed === true) {
+            setWatchPlayback(null);
+            setWatchOpen(false);
+            setWatchInvite(false);
+            watchJoinedRef.current = false;
+            watchClosedRef.current = true;
+            const closedCreds = sessionRef.current;
+            if (closedCreds) {
+              try {
+                sessionStorage.setItem(`wisp_watch_epoch_${closedCreds.roomLocator}`, String(event.epoch));
+                sessionStorage.setItem(`wisp_watch_closed_${closedCreds.roomLocator}`, "1");
+                sessionStorage.removeItem(`wisp_watch_playback_${closedCreds.roomLocator}`);
+              } catch {
+                /* ignore */
+              }
+            }
+            break;
+          }
+          if (event.videoId === null) break;
+          if (!isValidWatchPlayback(event)) return;
+          watchClosedRef.current = false;
+          const synced: WatchPlayback = {
+            videoId: event.videoId,
+            playing: event.playing,
+            currentTime: event.currentTime,
+            updatedAt: Date.now(),
+          };
+          setWatchPlayback(synced);
+          const syncCreds = sessionRef.current;
+          if (syncCreds) {
+            try {
+              sessionStorage.setItem(
+                `wisp_watch_playback_${syncCreds.roomLocator}`,
+                JSON.stringify(synced),
+              );
+              sessionStorage.setItem(`wisp_watch_closed_${syncCreds.roomLocator}`, "0");
+              sessionStorage.setItem(`wisp_watch_epoch_${syncCreds.roomLocator}`, String(event.epoch));
+            } catch {
+              /* ignore */
+            }
+          }
+          if (!watchJoinedRef.current) setWatchInvite(true);
+          break;
       }
     },
-    [appendMessage, buildInitialChatPhoto, loadPhotoForMessage],
+    [appendMessage, buildInitialChatPhoto, loadCanvasPhoto, loadPhotoForMessage],
   );
 
   const enterRoom = useCallback(async () => {
+    if (decoyModeRef.current) return;
     const creds = sessionRef.current;
     if (!creds) {
       setError("セッションがありません。もう一度入り直してください。");
@@ -636,6 +1120,49 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     fatalAuthErrorRef.current = false;
     setError(null);
     clearVisibleContent();
+    canvasPhotoWireRef.current = null;
+    canvasRevisionRef.current = 0;
+    canvasClearedRef.current = true;
+    watchEpochRef.current = 0;
+    watchClosedRef.current = false;
+    try {
+      const storedMedia = sessionStorage.getItem(`wisp_canvas_media_${creds.roomLocator}`);
+      uploadedCanvasMediaIdRef.current = storedMedia;
+      const storedRev = Number(sessionStorage.getItem(`wisp_canvas_rev_${creds.roomLocator}`));
+      canvasRevisionRef.current = Number.isInteger(storedRev) && storedRev >= 0 ? storedRev : 0;
+      const storedCleared = sessionStorage.getItem(`wisp_canvas_cleared_${creds.roomLocator}`);
+      canvasClearedRef.current =
+        storedCleared === "1" || (storedCleared !== "0" && canvasRevisionRef.current === 0);
+      const storedEpoch = Number(sessionStorage.getItem(`wisp_watch_epoch_${creds.roomLocator}`));
+      watchEpochRef.current = Number.isInteger(storedEpoch) && storedEpoch >= 0 ? storedEpoch : 0;
+      watchClosedRef.current = sessionStorage.getItem(`wisp_watch_closed_${creds.roomLocator}`) === "1";
+      const storedWire = sessionStorage.getItem(`wisp_canvas_wire_${creds.roomLocator}`);
+      if (storedWire) {
+        const parsed = JSON.parse(storedWire) as unknown;
+        if (isValidWirePhotoMeta(parsed)) {
+          canvasPhotoWireRef.current = parsed;
+          canvasClearedRef.current = false;
+        }
+      }
+      if (!watchClosedRef.current) {
+        const storedWatch = sessionStorage.getItem(`wisp_watch_playback_${creds.roomLocator}`);
+        if (storedWatch) {
+          const parsed = JSON.parse(storedWatch) as WatchPlayback;
+          if (isValidWatchPlayback(parsed)) {
+            setWatchPlayback({
+              ...parsed,
+              updatedAt: Date.now(),
+            });
+            setWatchInvite(true);
+          }
+        }
+      }
+    } catch {
+      uploadedCanvasMediaIdRef.current = null;
+    }
+    if (canvasPhotoWireRef.current) {
+      void loadCanvasPhoto(canvasPhotoWireRef.current);
+    }
     ownStrokeIdsRef.current = [];
     setConnectionState("connecting");
 
@@ -688,6 +1215,10 @@ export function RoomProvider({ children }: { children: ReactNode }) {
             }
             setConnectionState(state);
             setSessionId(client.getSessionId());
+            if (state === "connected") {
+              void client.sendEncryptedEvent({ type: "watch-sync-request" });
+              void client.sendEncryptedEvent({ type: "canvas-sync-request" });
+            }
             if (
               state === "connecting" ||
               state === "waiting" ||
@@ -724,7 +1255,10 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   // Restore active room session from IndexedDB after unlock when Android /
   // browser reloaded or discarded the backgrounded tab.
   useEffect(() => {
-    if (!unlocked) return;
+    if (!unlocked || decoyMode) {
+      if (decoyMode) setRestoringSession(false);
+      return;
+    }
 
     if (restoreAttemptedRef.current) {
       setRestoringSession(false);
@@ -761,7 +1295,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [unlocked, location.pathname, enterRoom]);
+  }, [unlocked, decoyMode, location.pathname, enterRoom]);
 
   useEffect(() => {
     if (!inviteCode) return;
@@ -794,7 +1328,37 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   }, [inviteCode, connectionState]);
 
   const leaveRoom = useCallback(() => {
+    const creds = sessionRef.current;
+    const uploadedId = uploadedCanvasMediaIdRef.current;
     ackViewedPeerMessages({ force: true, keepalive: true });
+    if (creds && uploadedId) {
+      void deleteEncryptedMedia(
+        {
+          roomLocator: creds.roomLocator,
+          admissionVerifier: creds.admissionVerifier,
+          participantId: creds.participantId,
+        },
+        uploadedId,
+      );
+    }
+    uploadedCanvasMediaIdRef.current = null;
+    canvasPhotoWireRef.current = null;
+    canvasRevisionRef.current = 0;
+    watchEpochRef.current = 0;
+    watchClosedRef.current = false;
+    if (creds) {
+      try {
+        sessionStorage.removeItem(`wisp_canvas_media_${creds.roomLocator}`);
+        sessionStorage.removeItem(`wisp_canvas_rev_${creds.roomLocator}`);
+        sessionStorage.removeItem(`wisp_canvas_cleared_${creds.roomLocator}`);
+        sessionStorage.removeItem(`wisp_canvas_wire_${creds.roomLocator}`);
+        sessionStorage.removeItem(`wisp_watch_playback_${creds.roomLocator}`);
+        sessionStorage.removeItem(`wisp_watch_epoch_${creds.roomLocator}`);
+        sessionStorage.removeItem(`wisp_watch_closed_${creds.roomLocator}`);
+      } catch {
+        /* ignore */
+      }
+    }
     void clearActiveSession();
     restoreAttemptedRef.current = true;
     setRestoringSession(false);
@@ -1151,6 +1715,221 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     await clientRef.current?.sendEncryptedEvent({ type: "undo", strokeId: lastId });
   }, []);
 
+  const setCanvasPhoto = useCallback(async (file: File) => {
+    const creds = sessionRef.current;
+    if (!creds || !unlockedRef.current) return;
+    const epoch = mediaEpochRef.current;
+    const pairCreds = {
+      roomLocator: creds.roomLocator,
+      admissionVerifier: creds.admissionVerifier,
+      participantId: creds.participantId,
+    };
+    setCanvasPhotoBusy(true);
+    let previewUrl: string | undefined;
+    try {
+      const prepared = await preparePhotoForUpload(file);
+      previewUrl = prepared.previewUrl;
+      if (
+        mediaEpochRef.current !== epoch ||
+        !unlockedRef.current ||
+        sessionRef.current?.roomLocator !== creds.roomLocator
+      ) {
+        URL.revokeObjectURL(prepared.previewUrl);
+        return;
+      }
+      const rawBytes = await prepared.blob.arrayBuffer();
+      const encryptedPhoto = await encryptPhotoBytes(rawBytes);
+      const upload = await uploadEncryptedMedia(pairCreds, encryptedPhoto.ciphertext);
+      if (!upload.ok) {
+        URL.revokeObjectURL(prepared.previewUrl);
+        setError("写真をキャンバスに貼れませんでした");
+        return;
+      }
+      if (
+        mediaEpochRef.current !== epoch ||
+        !unlockedRef.current ||
+        sessionRef.current?.roomLocator !== creds.roomLocator
+      ) {
+        URL.revokeObjectURL(prepared.previewUrl);
+        void deleteEncryptedMedia(pairCreds, upload.mediaId);
+        return;
+      }
+      const previousId = uploadedCanvasMediaIdRef.current;
+      const wire: WirePhotoMeta = {
+        id: upload.mediaId,
+        key: encryptedPhoto.keyB64,
+        iv: encryptedPhoto.ivB64,
+        mime: prepared.mime,
+        width: prepared.width,
+        height: prepared.height,
+        size: upload.size,
+      };
+      mediaUrlCacheRef.current.set(wire.id, prepared.previewUrl);
+      canvasPhotoIdRef.current = wire.id;
+      canvasPhotoWireRef.current = wire;
+      canvasClearedRef.current = false;
+      uploadedCanvasMediaIdRef.current = wire.id;
+      try {
+        sessionStorage.setItem(`wisp_canvas_media_${creds.roomLocator}`, wire.id);
+        sessionStorage.setItem(`wisp_canvas_wire_${creds.roomLocator}`, JSON.stringify(wire));
+        sessionStorage.setItem(`wisp_canvas_cleared_${creds.roomLocator}`, "0");
+      } catch {
+        /* ignore */
+      }
+      setCanvasPhotoState({
+        id: wire.id,
+        mime: wire.mime,
+        width: wire.width,
+        height: wire.height,
+        size: wire.size,
+        status: "ready",
+        objectUrl: prepared.previewUrl,
+      });
+      canvasRevisionRef.current += 1;
+      try {
+        sessionStorage.setItem(
+          `wisp_canvas_rev_${creds.roomLocator}`,
+          String(canvasRevisionRef.current),
+        );
+      } catch {
+        /* ignore */
+      }
+      await clientRef.current?.sendEncryptedEvent({
+        type: "canvas-photo",
+        photo: wire,
+        revision: canvasRevisionRef.current,
+      });
+      if (previousId && previousId !== wire.id) {
+        void deleteEncryptedMedia(pairCreds, previousId);
+      }
+    } catch (err) {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      setError(err instanceof Error ? err.message : "写真の処理に失敗しました");
+    } finally {
+      setCanvasPhotoBusy(false);
+    }
+  }, []);
+
+  const clearCanvasPhoto = useCallback(async () => {
+    const creds = sessionRef.current;
+    const uploadedId = uploadedCanvasMediaIdRef.current;
+    canvasPhotoIdRef.current = null;
+    canvasPhotoWireRef.current = null;
+    canvasClearedRef.current = true;
+    uploadedCanvasMediaIdRef.current = null;
+    setCanvasPhotoState(null);
+    canvasRevisionRef.current += 1;
+    if (creds) {
+      try {
+        sessionStorage.removeItem(`wisp_canvas_media_${creds.roomLocator}`);
+        sessionStorage.removeItem(`wisp_canvas_wire_${creds.roomLocator}`);
+        sessionStorage.setItem(
+          `wisp_canvas_rev_${creds.roomLocator}`,
+          String(canvasRevisionRef.current),
+        );
+        sessionStorage.setItem(`wisp_canvas_cleared_${creds.roomLocator}`, "1");
+      } catch {
+        /* ignore */
+      }
+    }
+    await clientRef.current?.sendEncryptedEvent({
+      type: "canvas-photo-clear",
+      revision: canvasRevisionRef.current,
+    });
+    if (creds && uploadedId) {
+      void deleteEncryptedMedia(
+        {
+          roomLocator: creds.roomLocator,
+          admissionVerifier: creds.admissionVerifier,
+          participantId: creds.participantId,
+        },
+        uploadedId,
+      );
+    }
+  }, []);
+
+  const openWatch = useCallback(async (videoId: string) => {
+    if (!isValidYoutubeVideoId(videoId)) return;
+    const next: WatchPlayback = {
+      videoId,
+      playing: false,
+      currentTime: 0,
+      updatedAt: Date.now(),
+    };
+    setWatchPlayback(next);
+    setWatchOpen(true);
+    setWatchInvite(false);
+    watchJoinedRef.current = true;
+    watchClosedRef.current = false;
+    watchEpochRef.current += 1;
+    const creds = sessionRef.current;
+    if (creds) {
+      try {
+        sessionStorage.setItem(`wisp_watch_epoch_${creds.roomLocator}`, String(watchEpochRef.current));
+        sessionStorage.setItem(`wisp_watch_closed_${creds.roomLocator}`, "0");
+        sessionStorage.setItem(
+          `wisp_watch_playback_${creds.roomLocator}`,
+          JSON.stringify(next),
+        );
+      } catch {
+        /* ignore */
+      }
+    }
+    await clientRef.current?.sendEncryptedEvent({
+      type: "watch-open",
+      videoId,
+      epoch: watchEpochRef.current,
+    });
+  }, []);
+
+  const joinWatch = useCallback(() => {
+    if (!watchPlaybackRef.current) return;
+    setWatchOpen(true);
+    setWatchInvite(false);
+    watchJoinedRef.current = true;
+  }, []);
+
+  const controlWatch = useCallback(async (next: Omit<WatchPlayback, "updatedAt">) => {
+    if (!isValidWatchPlayback({ ...next, updatedAt: Date.now() })) return;
+    const playback: WatchPlayback = { ...next, updatedAt: Date.now() };
+    setWatchPlayback(playback);
+    const creds = sessionRef.current;
+    if (creds) {
+      try {
+        sessionStorage.setItem(`wisp_watch_playback_${creds.roomLocator}`, JSON.stringify(playback));
+      } catch {
+        /* ignore */
+      }
+    }
+    await clientRef.current?.sendEncryptedEvent({
+      type: "watch-control",
+      ...playback,
+    });
+  }, []);
+
+  const closeWatch = useCallback(async () => {
+    setWatchPlayback(null);
+    setWatchOpen(false);
+    setWatchInvite(false);
+    watchJoinedRef.current = false;
+    watchClosedRef.current = true;
+    watchEpochRef.current += 1;
+    const creds = sessionRef.current;
+    if (creds) {
+      try {
+        sessionStorage.setItem(`wisp_watch_epoch_${creds.roomLocator}`, String(watchEpochRef.current));
+        sessionStorage.setItem(`wisp_watch_closed_${creds.roomLocator}`, "1");
+        sessionStorage.removeItem(`wisp_watch_playback_${creds.roomLocator}`);
+      } catch {
+        /* ignore */
+      }
+    }
+    await clientRef.current?.sendEncryptedEvent({
+      type: "watch-close",
+      epoch: watchEpochRef.current,
+    });
+  }, []);
+
   const clearError = useCallback(() => setError(null), []);
 
   const value = useMemo(
@@ -1164,6 +1943,13 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       clearReplyTarget,
       strokes,
       liveStrokes,
+      canvasPhoto,
+      canvasPhotoBusy,
+      watchPlayback,
+      watchOpen,
+      watchInvite,
+      setWatchOpen,
+      joinWatch,
       penColor,
       penWidth,
       setPenColor,
@@ -1183,6 +1969,11 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       sendStroke,
       sendStrokePreview,
       undoLastStroke,
+      setCanvasPhoto,
+      clearCanvasPhoto,
+      openWatch,
+      controlWatch,
+      closeWatch,
       clearError,
       sessionId,
       inviteCode,
@@ -1197,6 +1988,12 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       clearReplyTarget,
       strokes,
       liveStrokes,
+      canvasPhoto,
+      canvasPhotoBusy,
+      watchPlayback,
+      watchOpen,
+      watchInvite,
+      joinWatch,
       penColor,
       penWidth,
       setChatVisible,
@@ -1214,6 +2011,11 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       sendStroke,
       sendStrokePreview,
       undoLastStroke,
+      setCanvasPhoto,
+      clearCanvasPhoto,
+      openWatch,
+      controlWatch,
+      closeWatch,
       clearError,
       sessionId,
       inviteCode,

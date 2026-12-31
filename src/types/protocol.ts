@@ -87,6 +87,23 @@ export type Stroke = {
   points: Point[];
 };
 
+export type WatchPlayback = {
+  videoId: string;
+  playing: boolean;
+  currentTime: number;
+  updatedAt: number;
+};
+
+export type CanvasPhoto = {
+  id: string;
+  mime: string;
+  width: number;
+  height: number;
+  size: number;
+  status: "loading" | "ready" | "expired" | "error";
+  objectUrl?: string;
+};
+
 export type RoomEvent =
   | { type: "handshake"; challenge: string }
   | { type: "handshake-response"; response: string }
@@ -102,7 +119,46 @@ export type RoomEvent =
     }
   | { type: "stroke-preview"; stroke: Stroke }
   | { type: "stroke"; stroke: Stroke }
-  | { type: "undo"; strokeId: string };
+  | { type: "undo"; strokeId: string }
+  | { type: "canvas-photo"; photo: WirePhotoMeta; revision: number }
+  | { type: "canvas-photo-clear"; revision: number }
+  | { type: "canvas-sync-request" }
+  | { type: "canvas-sync"; photo: WirePhotoMeta | null; revision: number }
+  | { type: "watch-open"; videoId: string; epoch: number }
+  | {
+      type: "watch-control";
+      videoId: string;
+      playing: boolean;
+      currentTime: number;
+      updatedAt: number;
+    }
+  | { type: "watch-close"; epoch: number }
+  | { type: "watch-sync-request" }
+  | {
+      type: "watch-sync";
+      videoId: string | null;
+      playing: boolean;
+      currentTime: number;
+      updatedAt: number;
+      closed: boolean;
+      epoch: number;
+    };
+
+export const ROOM_EVENT_TYPES = [
+  "message",
+  "stroke-preview",
+  "stroke",
+  "undo",
+  "canvas-photo",
+  "canvas-photo-clear",
+  "canvas-sync-request",
+  "canvas-sync",
+  "watch-open",
+  "watch-control",
+  "watch-close",
+  "watch-sync-request",
+  "watch-sync",
+] as const;
 
 export type DerivedKeys = {
   roomLocator: string;

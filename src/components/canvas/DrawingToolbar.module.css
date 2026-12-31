@@ -11,6 +11,35 @@
   -webkit-overflow-scrolling: touch;
 }
 
+.fileInput {
+  display: none;
+}
+
+.photoBtn {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-muted);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 16px;
+}
+
+.photoBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.photoBtnActive {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .colors {
   display: flex;
   gap: 6px;

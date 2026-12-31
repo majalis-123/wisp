@@ -218,6 +218,9 @@ export class PairObject extends DurableObject<PairEnv> {
       case "media/download":
         response = this.handleDownloadMedia(body as DownloadMediaBody);
         break;
+      case "media/delete":
+        response = this.handleDeleteMedia(body as DownloadMediaBody);
+        break;
       case "verify-device":
         response = this.handleVerifyDevice(body as KnockBody);
         break;
@@ -968,5 +971,34 @@ export class PairObject extends DurableObject<PairEnv> {
         "Cache-Control": "no-store",
       },
     });
+  }
+
+  private handleDeleteMedia(body: DownloadMediaBody): Response {
+    if (!this.verifyAdmission(body.roomLocator, body.admissionVerifier)) {
+      return errorResponse("Unauthorized", 403);
+    }
+    if (!this.requirePairedDevice(body.participantId)) {
+      return errorResponse("Device not paired", 403);
+    }
+    if (!isValidMediaId(body.mediaId)) {
+      return errorResponse("Invalid mediaId", 400);
+    }
+
+    const rows = this.ctx.storage.sql
+      .exec<{ sender_id: string }>(
+        "SELECT sender_id FROM media_blobs WHERE id = ?",
+        body.mediaId,
+      )
+      .toArray();
+    const row = rows[0];
+    if (!row) {
+      return jsonResponse({ ok: true });
+    }
+    if (row.sender_id !== body.participantId) {
+      return errorResponse("Forbidden", 403);
+    }
+
+    this.ctx.storage.sql.exec("DELETE FROM media_blobs WHERE id = ?", body.mediaId);
+    return jsonResponse({ ok: true });
   }
 }

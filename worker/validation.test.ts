@@ -118,6 +118,8 @@ describe("worker validation", () => {
     expect(workerCsp).not.toContain("ws:");
     expect(workerCsp).not.toContain("wss:");
     expect(workerCsp).toContain("img-src 'self' data: blob:;");
+    expect(workerCsp).toContain("frame-src https://www.youtube-nocookie.com;");
+    expect(workerCsp).not.toContain("i.ytimg.com");
     expect(workerCsp).toContain("form-action 'self';");
     expect(workerCsp).toContain("worker-src 'self'");
 

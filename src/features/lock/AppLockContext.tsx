@@ -9,8 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import {
+  clearDummyPin,
+  isDummyPinConfigured,
   isLockConfigured,
   setAppPin,
+  setDummyPin,
   verifyAppPinDetailed,
   type VerifyPinResult,
 } from "./lockStorage";
@@ -31,11 +34,22 @@ import {
 type AppLockContextValue = {
   configured: boolean;
   unlocked: boolean;
+  decoyMode: boolean;
+  dummyPinConfigured: boolean;
   lock: () => void;
   suppressNextHideLock: (timeoutMs?: number) => void;
   clearHideLockSuppression: () => void;
   setupPin: (pin: string) => Promise<void>;
   changePin: (currentPin: string, nextPin: string) => Promise<{ ok: boolean; message: string }>;
+  configureDummyPin: (
+    currentPin: string,
+    dummyPin: string,
+  ) => Promise<{ ok: boolean; message: string }>;
+  removeDummyPin: (currentPin: string) => Promise<{ ok: boolean; message: string }>;
+  changeDummyPin: (
+    currentPin: string,
+    nextPin: string,
+  ) => Promise<{ ok: boolean; message: string }>;
   unlockWithPin: (pin: string) => Promise<VerifyPinResult>;
   unlockWithBiometric: () => Promise<boolean>;
   enableBiometric: () => Promise<boolean>;
@@ -49,6 +63,8 @@ const AppLockContext = createContext<AppLockContextValue | null>(null);
 export function AppLockProvider({ children }: { children: ReactNode }) {
   const [configured, setConfigured] = useState(() => isLockConfigured());
   const [unlocked, setUnlocked] = useState(() => !isLockConfigured());
+  const [decoyMode, setDecoyMode] = useState(false);
+  const [dummyPinConfigured, setDummyPinConfigured] = useState(() => isDummyPinConfigured());
   const [biometricEnabled, setBiometricEnabled] = useState(() => hasWebAuthnCredential());
 
   const suppressedUntilRef = useRef<number>(0);
@@ -59,6 +75,7 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
   const lock = useCallback(() => {
     if (!isLockConfigured()) return;
     setUnlocked(false);
+    setDecoyMode(false);
   }, []);
 
   const clearFocusCleanupTimer = useCallback(() => {
@@ -177,11 +194,12 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
     await setAppPin(pin);
     setConfigured(true);
     setUnlocked(true);
+    setDecoyMode(false);
   }, []);
 
   const changePin = useCallback(async (currentPin: string, nextPin: string) => {
     const check = await verifyAppPinDetailed(currentPin);
-    if (!check.ok) {
+    if (!check.ok || check.decoy) {
       if (check.lockoutSeconds) {
         return {
           ok: false,
@@ -201,15 +219,82 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const configureDummyPin = useCallback(async (currentPin: string, dummyPin: string) => {
+    const check = await verifyAppPinDetailed(currentPin);
+    if (!check.ok || check.decoy) {
+      if (check.lockoutSeconds) {
+        return {
+          ok: false,
+          message: `試行回数が多すぎます。${check.lockoutSeconds}秒後にお試しください`,
+        };
+      }
+      return { ok: false, message: "現在のPINが違います" };
+    }
+    try {
+      await setDummyPin(dummyPin);
+      setDummyPinConfigured(true);
+      return { ok: true, message: "予備のPINを保存しました" };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : "予備のPINを保存できませんでした",
+      };
+    }
+  }, []);
+
+  const removeDummyPin = useCallback(async (currentPin: string) => {
+    const check = await verifyAppPinDetailed(currentPin);
+    if (!check.ok || check.decoy) {
+      if (check.lockoutSeconds) {
+        return {
+          ok: false,
+          message: `試行回数が多すぎます。${check.lockoutSeconds}秒後にお試しください`,
+        };
+      }
+      return { ok: false, message: "現在のPINが違います" };
+    }
+    clearDummyPin();
+    setDummyPinConfigured(false);
+    return { ok: true, message: "予備のPINを削除しました" };
+  }, []);
+
+  const changeDummyPin = useCallback(async (currentPin: string, nextPin: string) => {
+    const check = await verifyAppPinDetailed(currentPin);
+    if (!check.ok || !check.decoy) {
+      if (check.lockoutSeconds) {
+        return {
+          ok: false,
+          message: `試行回数が多すぎます。${check.lockoutSeconds}秒後にお試しください`,
+        };
+      }
+      return { ok: false, message: "現在のPINが違います" };
+    }
+    try {
+      await setDummyPin(nextPin);
+      return { ok: true, message: "PINを変更しました" };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : "PINの変更に失敗しました",
+      };
+    }
+  }, []);
+
   const unlockWithPin = useCallback(async (pin: string) => {
     const res = await verifyAppPinDetailed(pin);
-    if (res.ok) setUnlocked(true);
+    if (res.ok) {
+      setDecoyMode(Boolean(res.decoy));
+      setUnlocked(true);
+    }
     return res;
   }, []);
 
   const unlockWithBiometric = useCallback(async () => {
     const ok = await verifyWebAuthn();
-    if (ok) setUnlocked(true);
+    if (ok) {
+      setDecoyMode(false);
+      setUnlocked(true);
+    }
     return ok;
   }, []);
 
@@ -228,11 +313,16 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
     () => ({
       configured,
       unlocked,
+      decoyMode,
+      dummyPinConfigured,
       lock,
       suppressNextHideLock,
       clearHideLockSuppression,
       setupPin,
       changePin,
+      configureDummyPin,
+      removeDummyPin,
+      changeDummyPin,
       unlockWithPin,
       unlockWithBiometric,
       enableBiometric,
@@ -243,11 +333,16 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
     [
       configured,
       unlocked,
+      decoyMode,
+      dummyPinConfigured,
       lock,
       suppressNextHideLock,
       clearHideLockSuppression,
       setupPin,
       changePin,
+      configureDummyPin,
+      removeDummyPin,
+      changeDummyPin,
       unlockWithPin,
       unlockWithBiometric,
       enableBiometric,

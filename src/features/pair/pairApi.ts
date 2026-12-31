@@ -250,6 +250,26 @@ export async function downloadEncryptedMedia(
   }
 }
 
+export async function deleteEncryptedMedia(
+  creds: PairCredentials,
+  mediaId: string,
+): Promise<void> {
+  try {
+    await fetch("/api/pair/media/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        roomLocator: creds.roomLocator,
+        admissionVerifier: creds.admissionVerifier,
+        participantId: creds.participantId,
+        mediaId,
+      }),
+    });
+  } catch {
+    /* ignore: TTL still expires the blob */
+  }
+}
+
 export async function listEncryptedMessages(
   creds: PairCredentials,
 ): Promise<{ messages: PendingEncryptedMessage[] }> {

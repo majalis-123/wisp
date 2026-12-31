@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AllowedColor, Stroke } from "@/types/protocol";
 import { MIN_POINT_DISTANCE, MAX_STROKE_POINTS, STROKE_PREVIEW_INTERVAL_MS } from "@/types/protocol";
 import { distance } from "@/lib/validation";
 import { generateId } from "@/lib/random";
-import { renderStrokes } from "@/features/drawing/canvasRenderer";
+import {
+  containStage,
+  pointToStage,
+  renderStrokes,
+} from "@/features/drawing/canvasRenderer";
 import styles from "./DrawingCanvas.module.css";
 
 type DrawingCanvasProps = {
@@ -13,6 +17,9 @@ type DrawingCanvasProps = {
   width: number;
   sessionId: string;
   disabled?: boolean;
+  backgroundUrl?: string | null;
+  photoSize?: { width: number; height: number } | null;
+  photoPending?: boolean;
   onStrokePreview: (stroke: Stroke) => void;
   onStrokeComplete: (stroke: Stroke) => void;
 };
@@ -24,6 +31,9 @@ export function DrawingCanvas({
   width: penWidth,
   sessionId,
   disabled,
+  backgroundUrl,
+  photoSize,
+  photoPending,
   onStrokePreview,
   onStrokeComplete,
 }: DrawingCanvasProps) {
@@ -36,6 +46,9 @@ export function DrawingCanvas({
   }>({ strokeId: "", points: [], pointerId: null });
   const lastPreviewRef = useRef(0);
   const sizeRef = useRef({ width: 0, height: 0 });
+  const backgroundRef = useRef<HTMLImageElement | null>(null);
+  const [backgroundReady, setBackgroundReady] = useState(false);
+  const [backgroundFailed, setBackgroundFailed] = useState(false);
 
   const redraw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -59,8 +72,45 @@ export function DrawingCanvas({
       ? [...liveStrokes.filter((s) => s.id !== activeStroke.id), activeStroke]
       : liveStrokes;
 
-    renderStrokes(ctx, strokes, width, height, allLive);
-  }, [strokes, liveStrokes, color, penWidth, sessionId]);
+    renderStrokes(
+      ctx,
+      strokes,
+      width,
+      height,
+      allLive,
+      backgroundReady ? backgroundRef.current : null,
+      backgroundReady && !backgroundFailed ? photoSize : null,
+    );
+  }, [strokes, liveStrokes, color, penWidth, sessionId, photoSize, backgroundReady, backgroundFailed]);
+
+  useEffect(() => {
+    if (!backgroundUrl) {
+      backgroundRef.current = null;
+      setBackgroundReady(false);
+      setBackgroundFailed(false);
+      redraw();
+      return;
+    }
+    setBackgroundReady(false);
+    setBackgroundFailed(false);
+    const img = new Image();
+    img.onload = () => {
+      backgroundRef.current = img;
+      setBackgroundReady(true);
+      redraw();
+    };
+    img.onerror = () => {
+      backgroundRef.current = null;
+      setBackgroundReady(false);
+      setBackgroundFailed(true);
+      redraw();
+    };
+    img.src = backgroundUrl;
+    return () => {
+      img.onload = null;
+      img.onerror = null;
+    };
+  }, [backgroundUrl, redraw]);
 
   const resizeCanvas = useCallback(() => {
     const canvas = canvasRef.current;
@@ -95,10 +145,15 @@ export function DrawingCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    return {
-      x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
-      y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
-    };
+    const stage =
+      backgroundReady &&
+      !backgroundFailed &&
+      photoSize &&
+      photoSize.width > 0 &&
+      photoSize.height > 0
+        ? containStage(rect.width, rect.height, photoSize.width, photoSize.height)
+        : { x: 0, y: 0, width: rect.width, height: rect.height };
+    return pointToStage(e.clientX, e.clientY, rect, stage);
   };
 
   const buildStroke = (points: { x: number; y: number }[], strokeId: string): Stroke => ({
@@ -117,7 +172,7 @@ export function DrawingCanvas({
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    if (disabled) return;
+    if (disabled || photoPending || (backgroundUrl && photoSize && !backgroundReady && !backgroundFailed)) return;
     const point = getNormalizedPoint(e);
     if (!point) return;
     e.currentTarget.setPointerCapture(e.pointerId);

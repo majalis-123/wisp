@@ -398,7 +398,21 @@ export class RoomClient {
       return;
     }
 
-    for (const eventType of ["message", "stroke-preview", "stroke", "undo"] as const) {
+    for (const eventType of [
+      "message",
+      "stroke-preview",
+      "stroke",
+      "undo",
+      "canvas-photo",
+      "canvas-photo-clear",
+      "canvas-sync-request",
+      "canvas-sync",
+      "watch-open",
+      "watch-control",
+      "watch-close",
+      "watch-sync-request",
+      "watch-sync",
+    ] as const) {
       const event = await decryptEvent(
         this.config.contentEncryptionKey,
         { iv: frame.iv, ciphertext: frame.ciphertext },

@@ -147,6 +147,47 @@ export function isValidWireLinkPreview(value: unknown): value is WireLinkPreview
   return true;
 }
 
+const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const MAX_WATCH_TIME_SEC = 86_400;
+
+export function isValidYoutubeVideoId(value: unknown): value is string {
+  return typeof value === "string" && YOUTUBE_VIDEO_ID_RE.test(value);
+}
+
+export function isValidRevision(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1_000_000_000;
+}
+
+export function isValidWatchPlayback(value: {
+  videoId?: unknown;
+  playing?: unknown;
+  currentTime?: unknown;
+  updatedAt?: unknown;
+  closed?: unknown;
+}): boolean {
+  if (value.closed !== undefined && typeof value.closed !== "boolean") {
+    return false;
+  }
+  if (!isValidYoutubeVideoId(value.videoId)) return false;
+  if (typeof value.playing !== "boolean") return false;
+  if (
+    typeof value.currentTime !== "number" ||
+    !Number.isFinite(value.currentTime) ||
+    value.currentTime < 0 ||
+    value.currentTime > MAX_WATCH_TIME_SEC
+  ) {
+    return false;
+  }
+  if (
+    typeof value.updatedAt !== "number" ||
+    !Number.isFinite(value.updatedAt) ||
+    value.updatedAt < 0
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function isValidReceivedStroke(stroke: unknown): stroke is Stroke {
   if (!stroke || typeof stroke !== "object") return false;
   const s = stroke as Stroke;

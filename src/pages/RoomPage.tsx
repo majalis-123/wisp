@@ -4,6 +4,7 @@ import { MessageInput } from "@/components/room/MessageInput";
 import { DrawingCanvas } from "@/components/canvas/DrawingCanvas";
 import { DrawingToolbar } from "@/components/canvas/DrawingToolbar";
 import { MessageList } from "@/components/canvas/FloatingMessage";
+import { WatchPanel } from "@/components/watch/WatchPanel";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useAppLock } from "@/features/lock/AppLockContext";
@@ -15,6 +16,7 @@ import {
   CopyIcon,
   MessageIcon,
   PenIcon,
+  PlayIcon,
   SlidersIcon,
   WispWordmark,
 } from "@/components/ui/Icons";
@@ -357,6 +359,10 @@ export function RoomPage() {
   const [nextPinConfirm, setNextPinConfirm] = useState("");
   const [lockMessage, setLockMessage] = useState<string | null>(null);
   const [lockBusy, setLockBusy] = useState(false);
+  const hiddenLockTapsRef = useRef(0);
+  const [dummyFormOpen, setDummyFormOpen] = useState(false);
+  const [dummyPin, setDummyPin] = useState("");
+  const [dummyPinConfirm, setDummyPinConfirm] = useState("");
 
   const {
     unlocked,
@@ -365,6 +371,9 @@ export function RoomPage() {
     enableBiometric,
     disableBiometric,
     changePin,
+    configureDummyPin,
+    removeDummyPin,
+    dummyPinConfigured,
   } = useAppLock();
 
   const {
@@ -378,6 +387,13 @@ export function RoomPage() {
     clearReplyTarget,
     strokes,
     liveStrokes,
+    canvasPhoto,
+    canvasPhotoBusy,
+    watchPlayback,
+    watchOpen,
+    watchInvite,
+    setWatchOpen,
+    joinWatch,
     penColor,
     penWidth,
     setPenColor,
@@ -388,6 +404,11 @@ export function RoomPage() {
     sendStroke,
     sendStrokePreview,
     undoLastStroke,
+    setCanvasPhoto,
+    clearCanvasPhoto,
+    openWatch,
+    controlWatch,
+    closeWatch,
     leaveRoom,
     knockPeer,
     getPushStatus,
@@ -433,9 +454,13 @@ export function RoomPage() {
   }, [unlocked]);
 
   useEffect(() => {
-    setChatVisible(!canvasOpen);
+    setChatVisible(!canvasOpen && !watchOpen);
     return () => setChatVisible(true);
-  }, [canvasOpen, setChatVisible]);
+  }, [canvasOpen, watchOpen, setChatVisible]);
+
+  useEffect(() => {
+    if (watchOpen) setCanvasOpen(false);
+  }, [watchOpen]);
 
   useEffect(() => {
     if (roomError && connectionState !== "idle" && connectionState !== "closed") {
@@ -665,8 +690,31 @@ export function RoomPage() {
             </button>
             <button
               type="button"
+              className={`${styles.iconBtn} ${watchOpen ? styles.iconBtnActive : ""}`}
+              onClick={() => {
+                setCanvasOpen(false);
+                if (watchOpen) {
+                  setWatchOpen(false);
+                  return;
+                }
+                if (watchInvite) {
+                  joinWatch();
+                  return;
+                }
+                setWatchOpen(true);
+              }}
+              aria-label={watchOpen ? "チャットに戻る" : "いっしょに見る"}
+              title={watchOpen ? "チャットに戻る" : "いっしょに見る"}
+            >
+              {watchOpen ? <MessageIcon size={19} /> : <PlayIcon size={18} />}
+            </button>
+            <button
+              type="button"
               className={`${styles.iconBtn} ${canvasOpen ? styles.iconBtnActive : ""}`}
-              onClick={() => setCanvasOpen((v) => !v)}
+              onClick={() => {
+                setWatchOpen(false);
+                setCanvasOpen((v) => !v);
+              }}
               aria-label={canvasOpen ? "チャットに戻る" : "キャンバスを開く"}
               title={canvasOpen ? "チャットに戻る" : "キャンバス"}
             >
@@ -691,6 +739,27 @@ export function RoomPage() {
         )}
 
         <main className={styles.main}>
+          {watchInvite && (
+            <div className={styles.inviteBanner} role="region" aria-label="同時視聴の招待">
+              <div className={styles.inviteBannerHeader}>
+                <span className={styles.inviteBannerTitle}>相手がいっしょに見るを始めました</span>
+                <button
+                  type="button"
+                  className={styles.inviteCopyBtn}
+                  onClick={() => {
+                    setCanvasOpen(false);
+                    joinWatch();
+                  }}
+                >
+                  参加する
+                </button>
+              </div>
+              <p className={styles.inviteBannerHint}>
+                参加すると、この端末が YouTube に接続して同じ動画を再生します。
+              </p>
+            </div>
+          )}
+
           {inviteCode && (
             <div className={styles.inviteBanner} role="region" aria-label="招待コード">
               <div className={styles.inviteBannerHeader}>
@@ -711,14 +780,27 @@ export function RoomPage() {
             </div>
           )}
 
-          {canvasOpen ? (
+          {watchOpen ? (
+            <WatchPanel
+              playback={watchInvite ? null : watchPlayback}
+              disabled={!isOnline}
+              onOpen={(videoId) => void openWatch(videoId)}
+              onControl={(next) => void controlWatch(next)}
+              onClose={() => void closeWatch()}
+            />
+          ) : canvasOpen ? (
             <div className={styles.canvasPanel}>
               <DrawingToolbar
                 color={penColor}
                 width={penWidth}
+                hasPhoto={Boolean(canvasPhoto)}
+                photoBusy={canvasPhotoBusy}
+                disabled={canvasDisabled}
                 onColorChange={setPenColor}
                 onWidthChange={setPenWidth}
                 onUndo={() => void undoLastStroke()}
+                onPickPhoto={(file) => void setCanvasPhoto(file)}
+                onClearPhoto={() => void clearCanvasPhoto()}
               />
               <DrawingCanvas
                 strokes={strokes}
@@ -727,6 +809,13 @@ export function RoomPage() {
                 width={penWidth}
                 sessionId={sessionId}
                 disabled={canvasDisabled}
+                backgroundUrl={canvasPhoto?.status === "ready" ? canvasPhoto.objectUrl : null}
+                photoSize={
+                  canvasPhoto
+                    ? { width: canvasPhoto.width, height: canvasPhoto.height }
+                    : null
+                }
+                photoPending={Boolean(canvasPhoto && canvasPhoto.status !== "ready")}
                 onStrokePreview={(s) => void sendStrokePreview(s)}
                 onStrokeComplete={(s) => void handleStrokeComplete(s)}
               />
@@ -874,7 +963,18 @@ export function RoomPage() {
               <div className={styles.sheetDivider} />
 
               <div className={styles.sheetSection}>
-                <p className={styles.sheetLabel}>セキュリティロック</p>
+                <p
+                  className={styles.sheetLabel}
+                  onClick={() => {
+                    hiddenLockTapsRef.current += 1;
+                    if (hiddenLockTapsRef.current >= 7) {
+                      hiddenLockTapsRef.current = 0;
+                      setDummyFormOpen(true);
+                    }
+                  }}
+                >
+                  セキュリティロック
+                </p>
                 <div className={styles.sheetActions}>
                   {biometricAvailable && (
                     <Button
@@ -942,6 +1042,95 @@ export function RoomPage() {
                     >
                       {lockBusy ? "変更中..." : "PINを更新する"}
                     </Button>
+                  </div>
+                )}
+                {dummyFormOpen && (
+                  <div className={styles.sheetActions}>
+                    <Input
+                      id="dummy-current-pin"
+                      label="現在のPIN"
+                      value={currentPin}
+                      onChange={setCurrentPin}
+                      placeholder="••••"
+                      maxLength={8}
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="current-password"
+                    />
+                    <Input
+                      id="dummy-next-pin"
+                      label="予備のPIN（4〜8桁）"
+                      value={dummyPin}
+                      onChange={setDummyPin}
+                      placeholder="••••"
+                      maxLength={8}
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="new-password"
+                    />
+                    <Input
+                      id="dummy-next-pin-confirm"
+                      label="予備のPIN（確認）"
+                      value={dummyPinConfirm}
+                      onChange={setDummyPinConfirm}
+                      placeholder="••••"
+                      maxLength={8}
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="new-password"
+                    />
+                    <Button
+                      fullWidth
+                      disabled={lockBusy || currentPin.length < 4 || dummyPin.length < 4}
+                      onClick={() => {
+                        void (async () => {
+                          setLockMessage(null);
+                          if (dummyPin !== dummyPinConfirm) {
+                            setLockMessage("予備のPINが一致しません");
+                            return;
+                          }
+                          setLockBusy(true);
+                          try {
+                            const res = await configureDummyPin(currentPin, dummyPin);
+                            setLockMessage(res.message);
+                            if (res.ok) {
+                              setDummyPin("");
+                              setDummyPinConfirm("");
+                              setCurrentPin("");
+                              setDummyFormOpen(false);
+                            }
+                          } finally {
+                            setLockBusy(false);
+                          }
+                        })();
+                      }}
+                    >
+                      予備のPINを保存する
+                    </Button>
+                    {dummyPinConfigured && (
+                      <Button
+                        variant="secondary"
+                        fullWidth
+                        disabled={lockBusy || currentPin.length < 4}
+                        onClick={() => {
+                          void (async () => {
+                            setLockBusy(true);
+                            try {
+                              const res = await removeDummyPin(currentPin);
+                              setLockMessage(res.message);
+                              if (res.ok) {
+                                setCurrentPin("");
+                                setDummyFormOpen(false);
+                              }
+                            } finally {
+                              setLockBusy(false);
+                            }
+                          })();
+                        }}
+                      >
+                        予備のPINを削除する
+                      </Button>
+                    )}
                   </div>
                 )}
                 {lockMessage && <p className={styles.sheetHint}>{lockMessage}</p>}

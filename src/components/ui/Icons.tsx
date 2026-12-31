@@ -26,6 +26,15 @@ export function BellIcon({ size = 20, ...props }: IconProps) {
   );
 }
 
+export function PlayIcon({ size = 20, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <rect width="18" height="14" x="3" y="5" rx="3" />
+      <path d="m10 9 5 3-5 3V9Z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function PenIcon({ size = 20, ...props }: IconProps) {
   return (
     <svg {...baseProps(size, props)}>
