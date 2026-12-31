@@ -122,6 +122,9 @@ describe("worker validation", () => {
     expect(workerCsp).not.toContain("i.ytimg.com");
     expect(workerCsp).toContain("form-action 'self';");
     expect(workerCsp).toContain("worker-src 'self'");
+    expect(securityHeaders()["Referrer-Policy"]).toBe(
+      "strict-origin-when-cross-origin",
+    );
 
     const headersFile = fs.readFileSync(
       path.resolve(process.cwd(), "public/_headers"),
@@ -130,6 +133,9 @@ describe("worker validation", () => {
     const match = headersFile.match(/Content-Security-Policy:\s*(.+)/);
     expect(match).not.toBeNull();
     expect(match![1].trim()).toBe(workerCsp);
+    expect(headersFile).toContain(
+      "Referrer-Policy: strict-origin-when-cross-origin",
+    );
   });
 
   describe("readBytesWithLimit & readTextWithLimit", () => {

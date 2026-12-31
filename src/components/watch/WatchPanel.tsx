@@ -262,7 +262,7 @@ export function WatchPanel({
             src={youtubeEmbedUrl(videoId, window.location.origin)}
             title="YouTube 同時視聴"
             allow="autoplay; encrypted-media; picture-in-picture"
-            referrerPolicy="no-referrer"
+            referrerPolicy="strict-origin-when-cross-origin"
             allowFullScreen
             onLoad={() => listenToPlayer(iframeRef.current)}
           />

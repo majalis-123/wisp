@@ -62,7 +62,7 @@ flowchart TB
 - **既読 ACK 即物理削除 & 24 時間 TTL Alarm**: 受信端末がロック解除かつ前面表示で 1.5 秒以上閲覧したメッセージは ACK 送信と同時に `PairObject` の KV および `media_blobs` から物理削除されます。未読のまま残ったデータも 24 時間で Durable Object Alarm により強制削除されます。
 - **非抽出 `CryptoKey` によるセッション復元**: アクティブなセッションの暗号鍵は `extractable: false` の `CryptoKey` としてブラウザの IndexedDB に保持し、リロードや PWA 再起動時に合言葉の再入力なしで復元します。合言葉の生文字列は保存せず、設定から「チャットから出る」を実行すると即時消去されます。
 - **Web / Worker の多層防御**:
-  - **セキュリティヘッダ**: 厳格な CSP・`X-Frame-Options: DENY`・`Referrer-Policy: no-referrer`・HSTS を静的アセット配信に付与。
+  - **セキュリティヘッダ**: 厳格な CSP・`X-Frame-Options: DENY`・`Referrer-Policy: strict-origin-when-cross-origin`・HSTS を静的アセット配信に付与。YouTube 埋め込みは Referer なしだと再生できないため、クロスオリジンにはオリジンだけを送ります。
   - **SSRF 対策**: Web Push 送信先を主要ブラウザ Push サービス（Apple / FCM / Mozilla / Windows）の HTTPS ホスト許可リストに限定し、HTTP リダイレクトを禁止。
   - **ストリーム上限読み取り**: JSON（最大 128 KB）および暗号化写真（最大 1.5 MB）をチャンク単位で上限計測しながら読み取り、OOM DoS を防止。
   - **`RoomObject` の Hibernation & ルーム拘束**: 接続状態は WebSocket Attachment に保存して Hibernation に対応し、接続 URL の `roomLocator` と参加フレームの一致および `PairObject` 側の端末登録を毎回検証。

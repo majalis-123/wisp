@@ -1,7 +1,7 @@
 export function securityHeaders(): Record<string, string> {
   return {
     "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
     "X-Frame-Options": "DENY",
     "Permissions-Policy":
       'camera=(), microphone=(), geolocation=(), autoplay=(self "https://www.youtube-nocookie.com")',
