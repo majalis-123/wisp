@@ -156,8 +156,11 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { unlocked, decoyMode } = useAppLock();
-  const unlockedRef = useRef(unlocked);
-  unlockedRef.current = unlocked;
+  // The decoy PIN opens only the decoy page. The real room stays locked behind
+  // it, so that nothing is fetched there and then deleted as if it were read.
+  const roomUnlocked = unlocked && !decoyMode;
+  const unlockedRef = useRef(roomUnlocked);
+  unlockedRef.current = roomUnlocked;
   const decoyModeRef = useRef(decoyMode);
   decoyModeRef.current = decoyMode;
 
