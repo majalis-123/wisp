@@ -97,18 +97,21 @@
   background: #000;
 }
 
-.tapBtn {
+/* Sits just above YouTube's own play button and lets taps through to it. */
+.tapHint {
   position: absolute;
   left: 50%;
-  top: 42%;
-  transform: translate(-50%, -50%);
-  border: none;
+  top: 50%;
+  transform: translate(-50%, calc(-100% - 52px));
+  margin: 0;
+  pointer-events: none;
+  white-space: nowrap;
   border-radius: 999px;
+  font-size: 13px;
   padding: 10px 16px;
   background: var(--btn-primary-bg);
   color: var(--btn-primary-text);
   font-weight: 700;
-  cursor: pointer;
 }
 
 .hint {

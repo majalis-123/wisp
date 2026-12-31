@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { WatchPlayback } from "@/types/protocol";
+import { isUserSeek, shouldShareReport, syncCommands } from "@/features/watch/sync";
 import {
   isYoutubeEmbedOrigin,
   parseYoutubeVideoId,
@@ -24,6 +25,11 @@ type YtMessage = {
     currentTime?: number;
   };
 };
+
+/** Neither playing (1) nor buffering (3), although it was told to play. */
+function isWaitingForTap(state: number | null): boolean {
+  return state !== 1 && state !== 3;
+}
 
 function postCommand(
   iframe: HTMLIFrameElement | null,
@@ -56,6 +62,9 @@ export function WatchPanel({
   const lastLocalTimeRef = useRef(0);
   const lastStateRef = useRef<number | null>(null);
   const reachedPlayingRef = useRef(false);
+  const lastLocalAtRef = useRef(0);
+  const ownSeekTargetsRef = useRef<number[]>([]);
+  const userSeekedRef = useRef(false);
   const localControlAtRef = useRef(0);
   const anchorRef = useRef({ time: 0, playing: false, at: Date.now() });
   const playbackRef = useRef(playback);
@@ -71,6 +80,23 @@ export function WatchPanel({
     const anchor = anchorRef.current;
     if (!anchor.playing) return anchor.time;
     return anchor.time + Math.max(0, (Date.now() - anchor.at) / 1000);
+  };
+
+  const rememberOwnSeek = (target: number) => {
+    ownSeekTargetsRef.current = [...ownSeekTargetsRef.current.slice(-4), target];
+    userSeekedRef.current = false;
+  };
+
+  const syncPlayer = (session: WatchPlayback) => {
+    const time = expectedTime();
+    rememberOwnSeek(time);
+    const commands = syncCommands(
+      { videoId: session.videoId, playing: session.playing, time },
+      reachedPlayingRef.current,
+    );
+    for (const { func, args } of commands) {
+      postCommand(iframeRef.current, func, args);
+    }
   };
 
   const markApplyingRemote = (ms: number) => {
@@ -90,6 +116,8 @@ export function WatchPanel({
     lastLocalTimeRef.current = 0;
     lastStateRef.current = null;
     reachedPlayingRef.current = false;
+    ownSeekTargetsRef.current = [];
+    userSeekedRef.current = false;
   }, [videoId]);
 
   useEffect(() => {
@@ -127,10 +155,18 @@ export function WatchPanel({
       const state =
         typeof data.info === "number" ? data.info : info?.playerState;
       const time = info?.currentTime;
+      const now = Date.now();
       if (typeof time === "number") {
+        const played =
+          lastStateRef.current === 1 ? (now - lastLocalAtRef.current) / 1000 : 0;
+        if (isUserSeek(lastLocalTimeRef.current, time, played, ownSeekTargetsRef.current)) {
+          userSeekedRef.current = true;
+        }
         lastLocalTimeRef.current = time;
+        lastLocalAtRef.current = now;
       }
       if (typeof state === "number") {
+        if (state !== lastStateRef.current) lastLocalAtRef.current = now;
         lastStateRef.current = state;
         if (state === 1) {
           reachedPlayingRef.current = true;
@@ -158,8 +194,10 @@ export function WatchPanel({
         return;
       }
 
-      const jumped = Math.abs(resolvedTime - expectedTime()) > 1.4;
-      if (playing === current.playing && !jumped) return;
+      const report = { playing, time: resolvedTime };
+      const session = { playing: current.playing, time: expectedTime() };
+      if (!shouldShareReport(report, session, userSeekedRef.current)) return;
+      userSeekedRef.current = false;
 
       localControlAtRef.current = Date.now();
       onControl({
@@ -176,18 +214,15 @@ export function WatchPanel({
     if (!playback || !ready) return;
     if (Date.now() - localControlAtRef.current < 900) return;
     markApplyingRemote(700);
-    const iframe = iframeRef.current;
-    const target = expectedTime();
-    postCommand(iframe, "seekTo", [target, true]);
+    syncPlayer(playback);
     if (playback.playing) {
-      postCommand(iframe, "playVideo");
       window.setTimeout(() => {
-        if (lastStateRef.current !== 1 && playbackRef.current?.playing) {
+        if (playbackRef.current?.playing && isWaitingForTap(lastStateRef.current)) {
           setNeedsTap(true);
         }
       }, 700);
     } else {
-      postCommand(iframe, "pauseVideo");
+      setNeedsTap(false);
     }
   }, [playback?.videoId, playback?.playing, playback?.updatedAt, ready]);
 
@@ -196,10 +231,15 @@ export function WatchPanel({
     const timer = window.setInterval(() => {
       const current = playbackRef.current;
       if (!current?.playing || applyingRemoteRef.current || needsTap) return;
+      if (isWaitingForTap(lastStateRef.current)) setNeedsTap(true);
+      // Seeking again while it is still buffering would only restart the wait.
+      if (lastStateRef.current !== 1) return;
       const drift = Math.abs(lastLocalTimeRef.current - expectedTime());
       if (drift > 1.25) {
         markApplyingRemote(500);
-        postCommand(iframeRef.current, "seekTo", [expectedTime(), true]);
+        const target = expectedTime();
+        rememberOwnSeek(target);
+        postCommand(iframeRef.current, "seekTo", [target, true]);
       }
     }, 2000);
     return () => window.clearInterval(timer);
@@ -266,18 +306,9 @@ export function WatchPanel({
             allowFullScreen
             onLoad={() => listenToPlayer(iframeRef.current)}
           />
-          {needsTap && (
-            <button
-              type="button"
-              className={styles.tapBtn}
-              onClick={() => {
-                setNeedsTap(false);
-                postCommand(iframeRef.current, "playVideo");
-              }}
-            >
-              タップして再生
-            </button>
-          )}
+          {/* Not a button: iOS may refuse or hang playback started from outside
+              the embed, so the tap has to reach YouTube's own play button. */}
+          {needsTap && <p className={styles.tapHint}>タップして再生</p>}
           <p className={styles.hint}>
             再生・停止・シークは相手にも届きます。動画の再生自体は YouTube 側で行われます。
           </p>
