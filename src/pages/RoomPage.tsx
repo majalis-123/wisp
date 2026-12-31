@@ -345,24 +345,6 @@ function useFullscreen(): boolean {
   return fullscreen;
 }
 
-/** About one message bubble; below this nothing in the list can be read. */
-const MIN_READABLE_LIST_PX = 40;
-
-/** Whether the message list has room to show at least one message. */
-function useReadableList() {
-  const [list, setList] = useState<HTMLDivElement | null>(null);
-  const [readable, setReadable] = useState(true);
-  useEffect(() => {
-    if (!list || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => {
-      setReadable(entry.contentRect.height >= MIN_READABLE_LIST_PX);
-    });
-    observer.observe(list);
-    return () => observer.disconnect();
-  }, [list]);
-  return { listRef: setList, readable };
-}
-
 export function RoomPage() {
   const navigate = useNavigate();
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -372,7 +354,6 @@ export function RoomPage() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [canvasOpen, setCanvasOpen] = useState(false);
   const fullscreen = useFullscreen();
-  const { listRef, readable } = useReadableList();
   const [toast, setToast] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [replaceCode, setReplaceCode] = useState<string | null>(null);
@@ -430,6 +411,7 @@ export function RoomPage() {
     setPenColor,
     setPenWidth,
     setChatVisible,
+    setVisiblePeerMessages,
     sendMessage,
     addLocalStroke,
     sendStroke,
@@ -484,10 +466,9 @@ export function RoomPage() {
     }
   }, [unlocked]);
 
-  // Messages count as read (and are deleted from the server) only while the
-  // chat can actually be read: not behind the canvas, the settings sheet or a
-  // fullscreen video, and not squeezed away by the keyboard and the composer.
-  const chatVisible = !canvasOpen && !settingsOpen && !fullscreen && readable;
+  // Messages count as read (and are deleted from the server) only while nothing
+  // covers the chat. MessageList then reports the ones that are on screen.
+  const chatVisible = !canvasOpen && !settingsOpen && !fullscreen;
   useEffect(() => {
     setChatVisible(chatVisible);
     return () => setChatVisible(true);
@@ -869,10 +850,11 @@ export function RoomPage() {
                 </div>
               )}
               <div className={styles.chat}>
-                <div ref={listRef} className={styles.messages}>
+                <div className={styles.messages}>
                   <MessageList
                     messages={messages}
                     onReply={canChat ? handleReplyToMessage : undefined}
+                    onVisiblePeerMessages={chatVisible ? setVisiblePeerMessages : undefined}
                   />
                 </div>
                 <MessageInput

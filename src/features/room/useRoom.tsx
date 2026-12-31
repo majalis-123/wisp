@@ -26,7 +26,7 @@ import {
   canViewMessages,
   collectAckableMessageIds,
   mergeMessages,
-  recordViewedPeerMessage,
+  updateViewedPeerMessages,
 } from "@/features/room/messageLifecycle";
 import {
   buildWireReplyReference,
@@ -115,6 +115,7 @@ type RoomContextValue = {
   setPenColor: (color: AllowedColor) => void;
   setPenWidth: (width: number) => void;
   setChatVisible: (visible: boolean) => void;
+  setVisiblePeerMessages: (ids: string[]) => void;
   setSessionCredentials: (creds: SessionCredentials) => void;
   getSessionCredentials: () => SessionCredentials | null;
   enterRoom: () => Promise<void>;
@@ -174,7 +175,6 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   const mediaEpochRef = useRef<number>(0);
   const canvasPhotoIdRef = useRef<string | null>(null);
   const chatVisibleRef = useRef(true);
-  const messagesRef = useRef<ChatMessage[]>([]);
   const restoreAttemptedRef = useRef(false);
   const fatalAuthErrorRef = useRef(false);
 
@@ -205,8 +205,6 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   const [penWidth, setPenWidth] = useState<number>(PEN_WIDTHS[1]);
   const [sessionId, setSessionId] = useState("");
   const [inviteCode, setInviteCode] = useState<string | null>(null);
-
-  messagesRef.current = messages;
 
   const clearReplyTarget = useCallback(() => setReplyTarget(null), []);
 
@@ -522,8 +520,40 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         deviceToken: creds.deviceToken,
       });
 
-      // Re-verify lock & visibility after network round-trip so messages are
-      // never marked viewed or rendered into a backgrounded/locked screen.
+      const decoded: { message: ChatMessage; photo?: WirePhotoMeta }[] = [];
+      for (const item of pending) {
+        if (seenAsyncIdsRef.current.has(item.id)) continue;
+        const payload = await decryptAsyncMessagePayload(
+          creds.contentEncryptionKey,
+          { iv: item.iv, ciphertext: item.ciphertext },
+          creds.roomLocator,
+          item.id,
+          item.senderParticipantId,
+        );
+        if (!payload || !isValidReceivedMessage(payload.text, Boolean(payload.photo))) continue;
+
+        const isOwn = item.senderParticipantId === creds.participantId;
+        const photo = payload.photo ? buildInitialChatPhoto(payload.photo) : undefined;
+        decoded.push({
+          message: {
+            id: item.id,
+            text: payload.text,
+            isOwn,
+            sentAt: item.createdAt,
+            ...(payload.replyTo
+              ? { replyTo: resolveReplyReference(payload.replyTo, isOwn) }
+              : {}),
+            ...(photo ? { photo } : {}),
+            ...(payload.linkPreview ? { linkPreview: payload.linkPreview } : {}),
+          },
+          ...(payload.photo && photo?.status === "loading" ? { photo: payload.photo } : {}),
+        });
+      }
+
+      // Re-verify lock & visibility after the round-trip and decryption, so
+      // nothing is rendered into a backgrounded/locked screen. Take the batch as
+      // a whole: a message marked as fetched but never rendered would be missing
+      // until the next unlock.
       if (
         !sessionRef.current ||
         sessionRef.current.roomLocator !== creds.roomLocator ||
@@ -536,65 +566,19 @@ export function RoomProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const decoded: ChatMessage[] = [];
-      const photosToLoad: WirePhotoMeta[] = [];
-
-      for (const item of pending) {
-        if (seenAsyncIdsRef.current.has(item.id)) continue;
-        const payload = await decryptAsyncMessagePayload(
-          creds.contentEncryptionKey,
-          { iv: item.iv, ciphertext: item.ciphertext },
-          creds.roomLocator,
-          item.id,
-          item.senderParticipantId,
+      const fresh = decoded.filter(({ message }) => !seenAsyncIdsRef.current.has(message.id));
+      if (fresh.length === 0) return;
+      for (const { message } of fresh) seenAsyncIdsRef.current.add(message.id);
+      setMessages((prev) => {
+        const next = mergeMessages(
+          prev,
+          fresh.map(({ message }) => message),
         );
-        if (!payload || !isValidReceivedMessage(payload.text, Boolean(payload.photo))) continue;
-
-        if (
-          !canViewMessages({
-            unlocked: unlockedRef.current,
-            visibilityState: getVisibilityState(),
-            chatVisible: chatVisibleRef.current,
-          })
-        ) {
-          return;
-        }
-
-        seenAsyncIdsRef.current.add(item.id);
-        const isOwn = item.senderParticipantId === creds.participantId;
-        const photo = payload.photo ? buildInitialChatPhoto(payload.photo) : undefined;
-        if (payload.photo && photo?.status === "loading") {
-          photosToLoad.push(payload.photo);
-        }
-
-        decoded.push({
-          id: item.id,
-          text: payload.text,
-          isOwn,
-          sentAt: item.createdAt,
-          ...(payload.replyTo
-            ? { replyTo: resolveReplyReference(payload.replyTo, isOwn) }
-            : {}),
-          ...(photo ? { photo } : {}),
-          ...(payload.linkPreview ? { linkPreview: payload.linkPreview } : {}),
-        });
-        // Only record peer messages as viewed; ACK happens after genuine
-        // viewing (on reply, leave, or lock/hide after dwell time), NEVER
-        // immediately on fetch.
-        if (!isOwn) {
-          recordViewedPeerMessage(viewedPeerMessagesRef.current, item.id, Date.now());
-        }
-      }
-
-      if (decoded.length > 0) {
-        setMessages((prev) => {
-          const next = mergeMessages(prev, decoded);
-          revokeEvictedMedia(prev, next);
-          return next;
-        });
-      }
-      for (const meta of photosToLoad) {
-        void loadPhotoForMessage(meta);
+        revokeEvictedMedia(prev, next);
+        return next;
+      });
+      for (const { photo } of fresh) {
+        if (photo) void loadPhotoForMessage(photo);
       }
     } catch {
       /* ignore transient pull errors while unlocked */
@@ -604,25 +588,17 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   const setChatVisible = useCallback(
     (visible: boolean) => {
       chatVisibleRef.current = visible;
-      if (
-        visible &&
-        canViewMessages({
-          unlocked: unlockedRef.current,
-          visibilityState: getVisibilityState(),
-          chatVisible: true,
-        })
-      ) {
-        const now = Date.now();
-        for (const msg of messagesRef.current) {
-          if (!msg.isOwn) {
-            recordViewedPeerMessage(viewedPeerMessagesRef.current, msg.id, now);
-          }
-        }
-        void pullAsyncMessages();
-      }
+      if (visible) void pullAsyncMessages();
     },
     [pullAsyncMessages],
   );
+
+  // The only place where messages become "viewed". The ACK, which deletes them
+  // from the server, follows on reply, leave, or lock/hide after the dwell time.
+  const setVisiblePeerMessages = useCallback((ids: string[]) => {
+    const onScreen = unlockedRef.current && getVisibilityState() === "visible" ? ids : [];
+    updateViewedPeerMessages(viewedPeerMessagesRef.current, onScreen, Date.now());
+  }, []);
 
   // Synchronously flush keepalive ACKs on visibility hidden / pagehide before
   // mobile OS freezes or discards the tab, and refresh when returning online.
@@ -791,9 +767,6 @@ export function RoomProvider({ children }: { children: ReactNode }) {
           });
           if (event.photo && photo?.status === "loading") {
             void loadPhotoForMessage(event.photo);
-          }
-          if (chatVisibleRef.current) {
-            recordViewedPeerMessage(viewedPeerMessagesRef.current, event.id, Date.now());
           }
           break;
         }
@@ -1985,6 +1958,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       setPenColor,
       setPenWidth,
       setChatVisible,
+      setVisiblePeerMessages,
       setSessionCredentials,
       getSessionCredentials,
       enterRoom,
@@ -2027,6 +2001,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       penColor,
       penWidth,
       setChatVisible,
+      setVisiblePeerMessages,
       setSessionCredentials,
       getSessionCredentials,
       enterRoom,

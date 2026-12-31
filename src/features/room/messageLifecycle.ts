@@ -22,6 +22,41 @@ export function recordViewedPeerMessage(
   }
 }
 
+/**
+ * Takes the peer messages that are on screen now. A message that has left the
+ * screen again before the dwell time counts as never seen.
+ */
+export function updateViewedPeerMessages(
+  viewedMap: Map<string, number>,
+  visibleIds: string[],
+  now: number,
+): void {
+  const visible = new Set(visibleIds);
+  for (const [id, viewedAt] of viewedMap) {
+    if (!visible.has(id) && now - viewedAt < VIEW_ACK_MIN_MS) viewedMap.delete(id);
+  }
+  for (const id of visible) recordViewedPeerMessage(viewedMap, id, now);
+}
+
+/** About one message bubble. */
+const MIN_READABLE_PX = 40;
+
+type VerticalSpan = { top: number; bottom: number };
+
+/**
+ * Whether a message is far enough inside the list to be read: all of a short
+ * one, or half a list's height of one that is taller than that.
+ */
+export function isMessageReadable(message: VerticalSpan, list: VerticalSpan): boolean {
+  const shown = Math.min(message.bottom, list.bottom) - Math.max(message.top, list.top);
+  const needed = Math.min(
+    message.bottom - message.top,
+    Math.max(MIN_READABLE_PX, (list.bottom - list.top) / 2),
+  );
+  // Layout rounds to fractions of a pixel.
+  return shown > 0 && shown >= needed - 1;
+}
+
 export function collectAckableMessageIds(
   viewedMap: Map<string, number>,
   now: number,

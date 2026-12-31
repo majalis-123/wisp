@@ -4,8 +4,10 @@ import {
   canViewMessages,
   collectAckableMessageIds,
   getRoomCapabilities,
+  isMessageReadable,
   mergeMessages,
   recordViewedPeerMessage,
+  updateViewedPeerMessages,
 } from "./messageLifecycle";
 import type { ChatMessage, ConnectionState } from "@/types/protocol";
 
@@ -23,6 +25,36 @@ describe("messageLifecycle", () => {
     expect(
       canViewMessages({ unlocked: true, visibilityState: "visible", chatVisible: false }),
     ).toBe(false);
+  });
+
+  it("forgets messages that left the screen before the dwell time", () => {
+    const viewed = new Map<string, number>();
+    updateViewedPeerMessages(viewed, ["m1", "m2"], 10_000);
+    // m1 scrolls away early, m2 stays, m3 arrives.
+    updateViewedPeerMessages(viewed, ["m2", "m3"], 10_000 + VIEW_ACK_MIN_MS - 1);
+    expect([...viewed.keys()]).toEqual(["m2", "m3"]);
+
+    // m2 was on screen long enough, so it stays viewed after it is covered.
+    updateViewedPeerMessages(viewed, [], 10_000 + VIEW_ACK_MIN_MS);
+    expect([...viewed.keys()]).toEqual(["m2"]);
+    expect(collectAckableMessageIds(viewed, 60_000, { force: true })).toEqual(["m2"]);
+
+    // Coming back starts the dwell time again.
+    updateViewedPeerMessages(viewed, ["m1"], 20_000);
+    expect(collectAckableMessageIds(viewed, 20_000 + VIEW_ACK_MIN_MS - 1)).toEqual(["m2"]);
+  });
+
+  it("treats a message as readable only when enough of it is inside the list", () => {
+    const list = { top: 100, bottom: 400 };
+    expect(isMessageReadable({ top: 200, bottom: 240 }, list)).toBe(true);
+    expect(isMessageReadable({ top: 80, bottom: 120 }, list)).toBe(false);
+    expect(isMessageReadable({ top: 20, bottom: 60 }, list)).toBe(false);
+    // Taller than the list: half a screenful is enough.
+    expect(isMessageReadable({ top: -600, bottom: 260 }, list)).toBe(true);
+    expect(isMessageReadable({ top: -600, bottom: 200 }, list)).toBe(false);
+    // Lists squeezed by the keyboard: one bubble fits, then none.
+    expect(isMessageReadable({ top: 120, bottom: 160 }, { top: 100, bottom: 172 })).toBe(true);
+    expect(isMessageReadable({ top: 76, bottom: 116 }, { top: 100, bottom: 128 })).toBe(false);
   });
 
   it("does not ack messages viewed for less than dwell time unless forced", () => {

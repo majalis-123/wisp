@@ -5,6 +5,7 @@ import {
   evaluateSwipeMove,
   type SwipeDirectionLock,
 } from "@/features/room/replyHelpers";
+import { isMessageReadable } from "@/features/room/messageLifecycle";
 import { formatLinkHost, parseMessageSegments } from "@/features/room/linkHelpers";
 import { CloseIcon, ExternalLinkIcon, PhotoIcon, ReplyIcon } from "@/components/ui/Icons";
 import styles from "./FloatingMessage.module.css";
@@ -364,9 +365,12 @@ function SwipeableMessageRow({
 export function MessageList({
   messages,
   onReply,
+  onVisiblePeerMessages,
 }: {
   messages: ChatMessage[];
   onReply?: (msg: ChatMessage) => void;
+  /** Told which of the peer's messages can be read right now, on every change. */
+  onVisiblePeerMessages?: (ids: string[]) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const lastCountRef = useRef(0);
@@ -390,6 +394,48 @@ export function MessageList({
       el.scrollTop = 0;
     }
   }, [messages]);
+
+  const covered = lightbox !== null;
+  useEffect(() => {
+    if (!onVisiblePeerMessages) return;
+    const list = containerRef.current;
+    if (!list || covered) {
+      onVisiblePeerMessages([]);
+      return;
+    }
+
+    const report = () => {
+      const listRect = list.getBoundingClientRect();
+      const ids: string[] = [];
+      for (const msg of messages) {
+        // A photo that has not loaded has not been seen.
+        if (msg.isOwn || msg.photo?.status === "loading" || msg.photo?.status === "error") continue;
+        const row = rowElementsRef.current.get(msg.id);
+        if (row && isMessageReadable(row.getBoundingClientRect(), listRect)) ids.push(msg.id);
+      }
+      onVisiblePeerMessages(ids);
+    };
+
+    let frame = 0;
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(report);
+    };
+    report();
+    list.addEventListener("scroll", schedule, { passive: true });
+    const observer = new ResizeObserver(schedule);
+    observer.observe(list);
+    if (list.firstElementChild) observer.observe(list.firstElementChild);
+    return () => {
+      cancelAnimationFrame(frame);
+      list.removeEventListener("scroll", schedule);
+      observer.disconnect();
+    };
+  }, [messages, covered, onVisiblePeerMessages]);
+
+  useEffect(() => {
+    return () => onVisiblePeerMessages?.([]);
+  }, [onVisiblePeerMessages]);
 
   useEffect(() => {
     return () => {
