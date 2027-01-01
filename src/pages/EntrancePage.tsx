@@ -20,12 +20,73 @@ import layout from "@/styles/page-layout.module.css";
 import styles from "./EntrancePage.module.css";
 
 export function EntrancePage() {
+  const { setSessionCredentials, enterRoom } = useRoom();
+  const navigate = useNavigate();
+
+  const open = async (passphrase: string): Promise<string | null> => {
+    await primePushPermission();
+    const keys = await deriveKeys(passphrase);
+    const participantId = getOrCreateParticipantId();
+    const creds = {
+      roomLocator: keys.roomLocator,
+      admissionVerifier: keys.admissionVerifier,
+      participantId,
+      deviceToken: await deriveDeviceToken(keys.roomLocator, participantId),
+    };
+    setSessionCredentials({
+      ...creds,
+      contentEncryptionKey: keys.contentEncryptionKey,
+    });
+
+    let serverComplete = false;
+    try {
+      const status = await getPairingStatus(creds);
+      serverComplete = status.complete;
+    } catch {
+      serverComplete = false;
+    }
+
+    if (serverComplete) {
+      await markRoomPaired(keys.roomLocator);
+      await enterRoom();
+      return null;
+    }
+
+    try {
+      const created = await createPairingSession(creds, null);
+      if (created.complete) {
+        await markRoomPaired(keys.roomLocator);
+      }
+      await enterRoom();
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("Host already registered")) {
+        return "この合言葉はすでに相手が招待待ちです。「ペアリングコードで参加」からコードを入力してください。";
+      }
+      if (msg.includes("Daily quota exceeded")) {
+        return "新しいルームの作成が上限に達しました。明日以降にもう一度お試しください。";
+      }
+      throw err;
+    }
+  };
+
+  return <EntranceView open={open} onJoin={() => navigate("/pair/join")} />;
+}
+
+export function EntranceView({
+  open,
+  onJoin,
+}: {
+  /** Resolves to the reason the room did not open, or null once it has. */
+  open: (passphrase: string) => Promise<string | null>;
+  onJoin: () => void;
+}) {
   const [passphrase, setPassphrase] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const { setSessionCredentials, enterRoom, restoringSession, error, clearError } = useRoom();
+  const { restoringSession, error, clearError } = useRoom();
   const { resolved: theme, toggleLightDark } = useTheme();
-  const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,54 +100,10 @@ export function EntrancePage() {
     setIsLoading(true);
 
     try {
-      await primePushPermission();
-      const keys = await deriveKeys(passphrase);
-      const participantId = getOrCreateParticipantId();
-      const creds = {
-        roomLocator: keys.roomLocator,
-        admissionVerifier: keys.admissionVerifier,
-        participantId,
-        deviceToken: await deriveDeviceToken(keys.roomLocator, participantId),
-      };
-      setSessionCredentials({
-        ...creds,
-        contentEncryptionKey: keys.contentEncryptionKey,
-      });
-
-      let serverComplete = false;
-      try {
-        const status = await getPairingStatus(creds);
-        serverComplete = status.complete;
-      } catch {
-        serverComplete = false;
-      }
-
-      if (serverComplete) {
-        await markRoomPaired(keys.roomLocator);
-        await enterRoom();
-      } else {
-        try {
-          const created = await createPairingSession(creds, null);
-          if (created.complete) {
-            await markRoomPaired(keys.roomLocator);
-          }
-          await enterRoom();
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : "";
-          if (msg.includes("Host already registered")) {
-            setLocalError(
-              "この合言葉はすでに相手が招待待ちです。「ペアリングコードで参加」からコードを入力してください。",
-            );
-            return;
-          }
-          if (msg.includes("Daily quota exceeded")) {
-            setLocalError(
-              "新しいルームの作成が上限に達しました。明日以降にもう一度お試しください。",
-            );
-            return;
-          }
-          throw err;
-        }
+      const failure = await open(passphrase);
+      if (failure) {
+        setLocalError(failure);
+        return;
       }
       setPassphrase("");
     } catch {
@@ -151,7 +168,7 @@ export function EntrancePage() {
                 variant="secondary"
                 fullWidth
                 disabled={isLoading}
-                onClick={() => navigate("/pair/join")}
+                onClick={onJoin}
               >
                 招待コードで参加
               </Button>

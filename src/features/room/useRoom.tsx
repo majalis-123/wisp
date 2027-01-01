@@ -62,11 +62,11 @@ import {
 } from "@/features/media/photoCrypto";
 import {
   ensurePushSubscription,
-  getPushEnvironment,
-  primePushPermission,
+  requestPushPermission,
   unsubscribeFromPush,
 } from "@/features/push/pushClient";
 import { useAppLock } from "@/features/lock/AppLockContext";
+import { forgetRealPath, pathToRestore } from "@/features/decoy/realPath";
 import { markRoomPaired } from "@/lib/pairingStorage";
 import {
   clearActiveSession,
@@ -93,7 +93,7 @@ export type SendMessageOptions = {
   previewUrl?: string | null;
 };
 
-type RoomContextValue = {
+export type RoomContextValue = {
   connectionState: ConnectionState;
   restoringSession: boolean;
   error: string | null;
@@ -141,7 +141,7 @@ type RoomContextValue = {
   issueReplaceCode: (target: "self" | "peer") => Promise<string>;
 };
 
-const RoomContext = createContext<RoomContextValue | null>(null);
+export const RoomContext = createContext<RoomContextValue | null>(null);
 
 function getWsUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -663,7 +663,6 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       if (clientRef.current) {
         clientRef.current.pause();
       }
-      setRestoringSession(false);
       return;
     }
 
@@ -1233,7 +1232,8 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       });
 
       clientRef.current = client;
-      client.connect();
+      // Locked while the requests above were running: unlocking connects it.
+      if (unlockedRef.current) client.connect();
     } catch {
       setError("接続できませんでした。もう一度お試しください。");
       setConnectionState("idle");
@@ -1243,21 +1243,23 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   // Restore active room session from IndexedDB after unlock when Android /
   // browser reloaded or discarded the backgrounded tab.
   useEffect(() => {
-    if (!unlocked || decoyMode) {
-      if (decoyMode) setRestoringSession(false);
+    if (!unlocked || decoyMode) return;
+
+    const realPath = pathToRestore(location.pathname);
+    if (realPath !== null) {
+      navigate(realPath, { replace: true });
       return;
     }
+    forgetRealPath();
 
     if (restoreAttemptedRef.current) {
       setRestoringSession(false);
       return;
     }
 
-    if (
-      location.pathname.startsWith("/pair") ||
-      location.pathname === "/closed" ||
-      sessionRef.current !== null
-    ) {
+    // Not skipped on /closed: the decoy moves there as well, and a browser that is
+    // opened again keeps the address. Really leaving deletes the saved session.
+    if (location.pathname.startsWith("/pair") || sessionRef.current !== null) {
       restoreAttemptedRef.current = true;
       setRestoringSession(false);
       return;
@@ -1283,10 +1285,11 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [unlocked, decoyMode, location.pathname, enterRoom]);
+  }, [unlocked, decoyMode, location.pathname, enterRoom, navigate]);
 
   useEffect(() => {
-    if (!inviteCode) return;
+    // The code can also arrive after locking.
+    if (!unlocked || decoyMode || !inviteCode) return;
     const creds = sessionRef.current;
     if (!creds) return;
 
@@ -1314,7 +1317,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [inviteCode, connectionState]);
+  }, [unlocked, decoyMode, inviteCode, connectionState]);
 
   const leaveRoom = useCallback(() => {
     const creds = sessionRef.current;
@@ -1588,27 +1591,8 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     const creds = sessionRef.current;
     if (!creds) return { ok: false, message: "セッションがありません" };
 
-    const env = getPushEnvironment();
-    if (env.isIosBrowser) {
-      return {
-        ok: false,
-        message: "iPhone では共有メニュー →「ホーム画面に追加」から開くと通知を有効にできます",
-      };
-    }
-    if (!env.supported) {
-      return { ok: false, message: "このブラウザはプッシュ通知に対応していません" };
-    }
-
-    const permission = await primePushPermission();
-    if (permission !== "granted") {
-      return {
-        ok: false,
-        message:
-          permission === "denied"
-            ? "通知がブロックされています。端末の設定から wisp の通知を許可してください"
-            : "通知の許可がキャンセルされました",
-      };
-    }
+    const refusal = await requestPushPermission();
+    if (refusal) return { ok: false, message: refusal };
 
     const sub = await ensurePushSubscription();
     if (!sub) {

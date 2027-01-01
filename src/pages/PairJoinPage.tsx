@@ -20,7 +20,7 @@ import { MAX_SECRET_LENGTH } from "@/types/protocol";
 import { FloatingGhosts } from "@/components/ui/FloatingGhosts";
 import layout from "@/styles/page-layout.module.css";
 
-function joinFailureMessage(err: unknown): string {
+export function joinFailureMessage(err: unknown): string {
   const msg = err instanceof Error ? err.message : "";
   if (msg.includes("Cannot join as host")) {
     return "同じブラウザ（Chromeのシークレット同士も含む）では参加できません。別ブラウザで試してください。";
@@ -45,9 +45,87 @@ function joinFailureMessage(err: unknown): string {
 
 export function PairJoinPage() {
   const [searchParams] = useSearchParams();
-  const initialToken = searchParams.get("token") ?? "";
   const navigate = useNavigate();
   const { setSessionCredentials, enterRoom } = useRoom();
+
+  const join = async (token: string, passphrase: string) => {
+    await primePushPermission();
+    const keys = await deriveKeys(passphrase);
+    let participantId = getOrCreateParticipantId();
+    let creds = {
+      roomLocator: keys.roomLocator,
+      admissionVerifier: keys.admissionVerifier,
+      participantId,
+      deviceToken: await deriveDeviceToken(keys.roomLocator, participantId),
+    };
+
+    let joined = false;
+    let joinError: unknown;
+    try {
+      await joinPairingSession(creds, token, null);
+      joined = true;
+    } catch (err) {
+      joinError = err;
+      const joinMsg = err instanceof Error ? err.message : "";
+      if (joinMsg.includes("Cannot join as host")) {
+        throw new Error(joinFailureMessage(err));
+      }
+
+      // Replace must use a fresh device id (cannot reuse the slot being replaced).
+      clearParticipantId();
+      participantId = getOrCreateParticipantId();
+      creds = {
+        roomLocator: keys.roomLocator,
+        admissionVerifier: keys.admissionVerifier,
+        participantId,
+        deviceToken: await deriveDeviceToken(keys.roomLocator, participantId),
+      };
+
+      try {
+        await joinReplaceSession(creds, token, null);
+        joined = true;
+      } catch (replaceErr) {
+        joinError = replaceErr;
+      }
+    }
+
+    if (!joined) {
+      throw new Error(joinFailureMessage(joinError));
+    }
+
+    setSessionCredentials({
+      ...creds,
+      contentEncryptionKey: keys.contentEncryptionKey,
+    });
+
+    const pushSub = await tryRegisterPush();
+    if (pushSub) {
+      await registerPushSubscription(creds, pushSub).catch(() => undefined);
+    }
+
+    await markRoomPaired(keys.roomLocator);
+    await enterRoom();
+  };
+
+  return (
+    <JoinView
+      initialToken={searchParams.get("token") ?? ""}
+      join={join}
+      onBack={() => navigate("/", { replace: true })}
+    />
+  );
+}
+
+export function JoinView({
+  initialToken = "",
+  join,
+  onBack,
+}: {
+  initialToken?: string;
+  /** Rejects with the message to show. */
+  join: (token: string, passphrase: string) => Promise<void>;
+  onBack: () => void;
+}) {
   const [pairingToken, setPairingToken] = useState(initialToken);
   const [passphrase, setPassphrase] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -71,64 +149,9 @@ export function PairJoinPage() {
     setError(null);
 
     try {
-      await primePushPermission();
-      const keys = await deriveKeys(passphrase);
-      let participantId = getOrCreateParticipantId();
-      let creds = {
-        roomLocator: keys.roomLocator,
-        admissionVerifier: keys.admissionVerifier,
-        participantId,
-        deviceToken: await deriveDeviceToken(keys.roomLocator, participantId),
-      };
-
-      let joined = false;
-      let joinError: unknown;
-      try {
-        await joinPairingSession(creds, token, null);
-        joined = true;
-      } catch (err) {
-        joinError = err;
-        const joinMsg = err instanceof Error ? err.message : "";
-        if (joinMsg.includes("Cannot join as host")) {
-          throw new Error(joinFailureMessage(err));
-        }
-
-        // Replace must use a fresh device id (cannot reuse the slot being replaced).
-        clearParticipantId();
-        participantId = getOrCreateParticipantId();
-        creds = {
-          roomLocator: keys.roomLocator,
-          admissionVerifier: keys.admissionVerifier,
-          participantId,
-          deviceToken: await deriveDeviceToken(keys.roomLocator, participantId),
-        };
-
-        try {
-          await joinReplaceSession(creds, token, null);
-          joined = true;
-        } catch (replaceErr) {
-          joinError = replaceErr;
-        }
-      }
-
-      if (!joined) {
-        throw new Error(joinFailureMessage(joinError));
-      }
-
-      setSessionCredentials({
-        ...creds,
-        contentEncryptionKey: keys.contentEncryptionKey,
-      });
-
-      const pushSub = await tryRegisterPush();
-      if (pushSub) {
-        await registerPushSubscription(creds, pushSub).catch(() => undefined);
-      }
-
-      await markRoomPaired(keys.roomLocator);
+      await join(token, passphrase);
       setPassphrase("");
       setPairingToken("");
-      await enterRoom();
     } catch (err) {
       setError(
         err instanceof Error
@@ -182,7 +205,7 @@ export function PairJoinPage() {
         </form>
 
         <div className={layout.actions}>
-          <Button variant="secondary" fullWidth onClick={() => navigate("/", { replace: true })}>
+          <Button variant="secondary" fullWidth onClick={onBack}>
             戻る
           </Button>
         </div>

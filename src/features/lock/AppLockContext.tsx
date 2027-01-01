@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   assertPinFormat,
+  SAME_AS_APP_PIN,
   clearDummyPin,
   isDummyPinConfigured,
   isLockConfigured,
@@ -32,7 +33,7 @@ import {
   verifyWebAuthn,
 } from "./webauthn";
 
-type AppLockContextValue = {
+export type AppLockContextValue = {
   configured: boolean;
   unlocked: boolean;
   decoyMode: boolean;
@@ -47,8 +48,9 @@ type AppLockContextValue = {
     dummyPin: string,
   ) => Promise<{ ok: boolean; message: string }>;
   removeDummyPin: (currentPin: string) => Promise<{ ok: boolean; message: string }>;
-  /** Always fails, in the same way for every valid new PIN. */
+  /** Changes nothing and answers the same for every valid new PIN but the current one. */
   changePinInDecoy: (
+    which: "app" | "alternate",
     currentPin: string,
     nextPin: string,
   ) => Promise<{ ok: boolean; message: string }>;
@@ -60,7 +62,7 @@ type AppLockContextValue = {
   biometricEnabled: boolean;
 };
 
-const AppLockContext = createContext<AppLockContextValue | null>(null);
+export const AppLockContext = createContext<AppLockContextValue | null>(null);
 
 export function AppLockProvider({ children }: { children: ReactNode }) {
   const [configured, setConfigured] = useState(() => isLockConfigured());
@@ -260,7 +262,11 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
     return { ok: true, message: "予備のPINを削除しました" };
   }, []);
 
-  const changePinInDecoy = useCallback(async (currentPin: string, nextPin: string) => {
+  const changePinInDecoy = useCallback(async (
+    which: "app" | "alternate",
+    currentPin: string,
+    nextPin: string,
+  ) => {
     const check = await verifyAppPinDetailed(currentPin);
     if (!check.ok || !check.decoy) {
       if (check.lockoutSeconds) {
@@ -276,9 +282,19 @@ export function AppLockProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : "" };
     }
+    // Typing the current PIN again needs no change, so the real answer is safe.
+    if (nextPin === currentPin) {
+      return which === "app"
+        ? { ok: true, message: "PINを変更しました" }
+        : { ok: false, message: SAME_AS_APP_PIN };
+    }
     // Never compare nextPin with the real PIN and never store it. Either one would
     // let the holder of the alternate PIN test guesses outside the lockout.
-    return { ok: false, message: "PINの変更に失敗しました" };
+    return {
+      ok: false,
+      message:
+        which === "app" ? "PINの変更に失敗しました" : "予備のPINを保存できませんでした",
+    };
   }, []);
 
   const unlockWithPin = useCallback(async (pin: string) => {

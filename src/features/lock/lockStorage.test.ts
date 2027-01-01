@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ALT_ROOM_KEY,
   FAILURE_WINDOW_MS,
   clearAppLock,
+  clearDummyPin,
   isDummyPinConfigured,
   setAppPin,
   setDummyPin,
@@ -53,6 +55,15 @@ describe("lockStorage dummy pin", () => {
   it("rejects a dummy pin that matches the real pin", async () => {
     await setAppPin("0000");
     await expect(setDummyPin("0000")).rejects.toThrow("いつものPINとは別の番号にしてください");
+  });
+
+  it("forgets the made-up room together with the alternate pin", async () => {
+    await setAppPin("0000");
+    await setDummyPin("0001");
+    localStorage.setItem(ALT_ROOM_KEY, "{}");
+    clearDummyPin();
+    expect(localStorage.getItem(ALT_ROOM_KEY)).toBeNull();
+    expect(isDummyPinConfigured()).toBe(false);
   });
 
   describe("lockout", () => {

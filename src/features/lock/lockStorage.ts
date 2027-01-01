@@ -1,5 +1,7 @@
 const PIN_HASH_KEY = "letterhouse-lock-pin-hash";
 const DUMMY_PIN_HASH_KEY = "letterhouse-lock-alt-pin-hash";
+/** What the room behind the alternate PIN looks like. Goes when that PIN goes. */
+export const ALT_ROOM_KEY = "letterhouse-lock-alt-room";
 const LOCK_ENABLED_KEY = "letterhouse-lock-enabled";
 const LOCK_ATTEMPTS_KEY = "letterhouse-lock-attempts";
 
@@ -151,17 +153,20 @@ export function isDummyPinConfigured(): boolean {
   return !!localStorage.getItem(DUMMY_PIN_HASH_KEY);
 }
 
+export const SAME_AS_APP_PIN = "いつものPINとは別の番号にしてください";
+
 /** The error reveals the real PIN, so call this only after verifying the real PIN. */
 export async function setDummyPin(pin: string): Promise<void> {
   assertPinFormat(pin);
   if (await matchesStoredPin(pin, localStorage.getItem(PIN_HASH_KEY))) {
-    throw new Error("いつものPINとは別の番号にしてください");
+    throw new Error(SAME_AS_APP_PIN);
   }
   localStorage.setItem(DUMMY_PIN_HASH_KEY, await hashPin(pin));
 }
 
 export function clearDummyPin(): void {
   localStorage.removeItem(DUMMY_PIN_HASH_KEY);
+  localStorage.removeItem(ALT_ROOM_KEY);
 }
 
 export async function verifyAppPinDetailed(pin: string): Promise<VerifyPinResult> {
@@ -213,7 +218,7 @@ export async function verifyAppPin(pin: string): Promise<boolean> {
 
 export function clearAppLock(): void {
   localStorage.removeItem(PIN_HASH_KEY);
-  localStorage.removeItem(DUMMY_PIN_HASH_KEY);
+  clearDummyPin();
   localStorage.removeItem(LOCK_ENABLED_KEY);
   localStorage.removeItem(LOCK_ATTEMPTS_KEY);
 }

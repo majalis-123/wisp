@@ -1,3 +1,5 @@
+import { isIosDevice } from "@/lib/platform";
+
 export type PushSubscriptionJSON = {
   endpoint: string;
   keys: {
@@ -74,6 +76,21 @@ export async function primePushPermission(): Promise<NotificationPermission | nu
   if (!("Notification" in window)) return null;
   if (Notification.permission !== "default") return Notification.permission;
   return Notification.requestPermission();
+}
+
+/** Asks for permission and returns why pushes cannot be turned on, or null. */
+export async function requestPushPermission(): Promise<string | null> {
+  const env = getPushEnvironment();
+  if (env.isIosBrowser) {
+    return "iPhone では共有メニュー →「ホーム画面に追加」から開くと通知を有効にできます";
+  }
+  if (!env.supported) return "このブラウザはプッシュ通知に対応していません";
+
+  const permission = await primePushPermission();
+  if (permission === "granted") return null;
+  return permission === "denied"
+    ? "通知がブロックされています。端末の設定から wisp の通知を許可してください"
+    : "通知の許可がキャンセルされました";
 }
 
 export async function subscribeToPush(): Promise<PushSubscriptionJSON | null> {
@@ -156,10 +173,6 @@ export function getPushEnvironment(): PushEnvironment {
   if (typeof window === "undefined") {
     return { supported: false, isIosBrowser: false, permission: "unsupported" };
   }
-  const ua = navigator.userAgent ?? "";
-  const isIos =
-    /iPad|iPhone|iPod/.test(ua) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const isStandalone =
     window.matchMedia?.("(display-mode: standalone)").matches === true ||
     (navigator as Navigator & { standalone?: boolean }).standalone === true;
@@ -170,7 +183,7 @@ export function getPushEnvironment(): PushEnvironment {
     : "unsupported";
   return {
     supported,
-    isIosBrowser: isIos && !isStandalone,
+    isIosBrowser: isIosDevice() && !isStandalone,
     permission,
   };
 }

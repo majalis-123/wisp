@@ -1,29 +1,26 @@
-import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
+import { useState } from "react";
+import { BrowserRouter, useLocation } from "react-router-dom";
 import { RoomProvider } from "@/features/room/useRoom";
+import { isRealPathKept, pathToRestore } from "@/features/decoy/realPath";
 import { LockGate } from "@/features/lock/LockGate";
 import { useAppLock } from "@/features/lock/AppLockContext";
-import { EntrancePage } from "@/pages/EntrancePage";
-import { PairHostPage } from "@/pages/PairHostPage";
-import { PairJoinPage } from "@/pages/PairJoinPage";
-import { RoomPage } from "@/pages/RoomPage";
-import { ClosedPage } from "@/pages/ClosedPage";
-import { NotFoundPage } from "@/pages/NotFoundPage";
 import { DecoyRoomPage } from "@/pages/DecoyRoomPage";
+import { EntrancePage } from "@/pages/EntrancePage";
+import { PairJoinPage } from "@/pages/PairJoinPage";
+import { PageRoutes } from "./PageRoutes";
 
 function AppRoutes() {
-  const { decoyMode } = useAppLock();
-  if (decoyMode) return <DecoyRoomPage />;
-  return (
-    <Routes>
-      <Route path="/" element={<EntrancePage />} />
-      <Route path="/pair/host" element={<PairHostPage />} />
-      <Route path="/pair/join" element={<PairJoinPage />} />
-      <Route path="/waiting" element={<Navigate to="/room" replace />} />
-      <Route path="/room" element={<RoomPage />} />
-      <Route path="/closed" element={<ClosedPage />} />
-      <Route path="*" element={<NotFoundPage />} />
-    </Routes>
-  );
+  const { pathname } = useLocation();
+  const { unlocked, decoyMode } = useAppLock();
+  // Real pages stay mounted behind the lock screen and come back as they were.
+  // So does the decoy, until the real PIN is entered.
+  const [decoyShown, setDecoyShown] = useState(decoyMode);
+  if (unlocked && decoyShown !== decoyMode) setDecoyShown(decoyMode);
+
+  if (unlocked ? decoyMode : decoyShown) return <DecoyRoomPage />;
+  // The address is still the decoy's. RoomProvider restores it on unlock.
+  if (unlocked ? pathToRestore(pathname) !== null : isRealPathKept()) return null;
+  return <PageRoutes entrance={<EntrancePage />} join={<PairJoinPage />} />;
 }
 
 export function AppRouter() {
