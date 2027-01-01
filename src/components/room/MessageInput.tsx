@@ -31,6 +31,8 @@ type MessageInputProps = {
   onSend: (text: string, options?: SendMessageOptions) => Promise<boolean>;
   replyTarget?: ChatMessage | null;
   onCancelReply?: () => void;
+  /** Told when the photo picker opens over the page and when it is gone. */
+  onPickingPhotoChange?: (picking: boolean) => void;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
   disabled?: boolean;
 };
@@ -39,6 +41,7 @@ export function MessageInput({
   onSend,
   replyTarget = null,
   onCancelReply,
+  onPickingPhotoChange,
   textareaRef: externalTextareaRef,
   disabled,
 }: MessageInputProps) {
@@ -47,6 +50,7 @@ export function MessageInput({
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [selectedPhoto, setSelectedPhoto] = useState<SelectedPhoto | null>(null);
+  const [pickingPhoto, setPickingPhoto] = useState(false);
   const [approvedPreviewUrl, setApprovedPreviewUrl] = useState<string | null>(null);
 
   const sendingRef = useRef(false);
@@ -85,6 +89,7 @@ export function MessageInput({
     const input = fileInputRef.current;
     if (!input) return;
     const handleCancel = () => {
+      setPickingPhoto(false);
       clearHideLockSuppression();
     };
     input.addEventListener("cancel", handleCancel);
@@ -92,6 +97,21 @@ export function MessageInput({
       input.removeEventListener("cancel", handleCancel);
     };
   }, [clearHideLockSuppression]);
+
+  // The iPhone picker covers a page that still counts as visible and focused.
+  // Should it close without an event, the next touch or key shows it is gone.
+  useEffect(() => {
+    if (!pickingPhoto) return;
+    onPickingPhotoChange?.(true);
+    const handleInput = () => setPickingPhoto(false);
+    window.addEventListener("pointerdown", handleInput, true);
+    window.addEventListener("keydown", handleInput, true);
+    return () => {
+      window.removeEventListener("pointerdown", handleInput, true);
+      window.removeEventListener("keydown", handleInput, true);
+      onPickingPhotoChange?.(false);
+    };
+  }, [pickingPhoto, onPickingPhotoChange]);
 
   useEffect(() => {
     if (replyTarget && !disabled) {
@@ -134,11 +154,13 @@ export function MessageInput({
   const handlePickPhoto = () => {
     if (disabled || sending) return;
     setError(null);
+    setPickingPhoto(true);
     suppressNextHideLock();
     fileInputRef.current?.click();
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    setPickingPhoto(false);
     clearHideLockSuppression();
     const file = e.target.files?.[0];
     // Reset input value so picking the same image again still triggers onChange.

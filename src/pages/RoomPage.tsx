@@ -353,6 +353,7 @@ export function RoomPage() {
   const { mode: themeMode, setTheme } = useTheme();
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [canvasOpen, setCanvasOpen] = useState(false);
+  const [pickingPhoto, setPickingPhoto] = useState(false);
   const fullscreen = useFullscreen();
   const [toast, setToast] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -854,13 +855,16 @@ export function RoomPage() {
                   <MessageList
                     messages={messages}
                     onReply={canChat ? handleReplyToMessage : undefined}
-                    onVisiblePeerMessages={chatVisible ? setVisiblePeerMessages : undefined}
+                    onVisiblePeerMessages={
+                      chatVisible && !pickingPhoto ? setVisiblePeerMessages : undefined
+                    }
                   />
                 </div>
                 <MessageInput
                   onSend={sendMessage}
                   replyTarget={replyTarget}
                   onCancelReply={clearReplyTarget}
+                  onPickingPhotoChange={setPickingPhoto}
                   textareaRef={messageTextareaRef}
                   disabled={!canChat}
                 />

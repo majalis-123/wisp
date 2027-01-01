@@ -423,12 +423,15 @@ export function MessageList({
     };
     report();
     list.addEventListener("scroll", schedule, { passive: true });
+    // Time spent in the background is not time spent reading.
+    document.addEventListener("visibilitychange", report);
     const observer = new ResizeObserver(schedule);
     observer.observe(list);
     if (list.firstElementChild) observer.observe(list.firstElementChild);
     return () => {
       cancelAnimationFrame(frame);
       list.removeEventListener("scroll", schedule);
+      document.removeEventListener("visibilitychange", report);
       observer.disconnect();
     };
   }, [messages, covered, onVisiblePeerMessages]);
