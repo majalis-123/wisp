@@ -49,6 +49,14 @@ function detectStandaloneMode(): boolean {
   );
 }
 
+/** What a tap can press. Disabled buttons never report a click. */
+const PRESSABLE = "button:not(:disabled), a[href], label, [role='presentation']";
+/** How long a tap may take to turn into a click. */
+const CLICK_WAIT_MS = 500;
+
+/** With less height than this, the header and one line of the composer don't both fit. */
+const MIN_HEIGHT_WITH_HEADER = 145;
+
 function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
   useEffect(() => {
     const html = document.documentElement;
@@ -69,6 +77,7 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
       vv?.width,
     );
     let lastKeyboardOpen: boolean | null = null;
+    let lastLow: boolean | null = null;
     let lastStandaloneShort: boolean | null = null;
     let lastPinned: boolean | null = null;
     let lastHeight = -1;
@@ -103,6 +112,12 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
       if (result.keyboardOpen !== lastKeyboardOpen) {
         el.dataset.keyboardOpen = result.keyboardOpen ? "true" : "false";
         lastKeyboardOpen = result.keyboardOpen;
+      }
+
+      const low = result.keyboardOpen && result.height < MIN_HEIGHT_WITH_HEADER;
+      if (low !== lastLow) {
+        el.dataset.low = low ? "true" : "false";
+        lastLow = low;
       }
 
       const standaloneShort = isStandaloneViewportShort({
@@ -237,7 +252,25 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
       time: number;
     } | null = null;
 
+    let dismissTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cancelDismiss = () => {
+      if (dismissTimer !== null) clearTimeout(dismissTimer);
+      dismissTimer = null;
+    };
+
+    const dismissKeyboard = () => {
+      cancelDismiss();
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && isEditableElement(active)) active.blur();
+    };
+
+    const handleClick = () => {
+      if (dismissTimer !== null) dismissKeyboard();
+    };
+
     const handlePointerDown = (e: PointerEvent) => {
+      cancelDismiss();
       if (!e.isPrimary) {
         pendingTap = null;
         return;
@@ -282,8 +315,13 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
         durationMs: performance.now() - tap.time,
         hasSelection,
       });
-      if (shouldDismiss && active instanceof HTMLElement) {
-        active.blur();
+      if (!shouldDismiss) return;
+      // Closing the keyboard moves the page. iPhones then drop the click that was
+      // about to follow, so a pressed button gets its click first.
+      if (resolveTargetElement(e.target)?.closest(PRESSABLE)) {
+        dismissTimer = setTimeout(dismissKeyboard, CLICK_WAIT_MS);
+      } else {
+        dismissKeyboard();
       }
     };
 
@@ -307,6 +345,7 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
     shellEl?.addEventListener("pointerdown", handlePointerDown, { passive: true });
     shellEl?.addEventListener("pointerup", handlePointerUp, { passive: true });
     shellEl?.addEventListener("pointercancel", handlePointerCancel, { passive: true });
+    document.addEventListener("click", handleClick, true);
     vv?.addEventListener("resize", scheduleSync);
     vv?.addEventListener("scroll", scheduleScroll);
     window.addEventListener("resize", scheduleSync);
@@ -323,6 +362,8 @@ function useViewportSync(shellRef: RefObject<HTMLDivElement | null>) {
       shellEl?.removeEventListener("pointerdown", handlePointerDown);
       shellEl?.removeEventListener("pointerup", handlePointerUp);
       shellEl?.removeEventListener("pointercancel", handlePointerCancel);
+      document.removeEventListener("click", handleClick, true);
+      cancelDismiss();
       vv?.removeEventListener("resize", scheduleSync);
       vv?.removeEventListener("scroll", scheduleScroll);
       window.removeEventListener("resize", scheduleSync);
@@ -846,7 +887,13 @@ export function RoomPage() {
                     disabled={!isOnline}
                     onOpen={(videoId) => void openWatch(videoId)}
                     onControl={(next) => void controlWatch(next)}
-                    onClose={() => void closeWatch()}
+                    onClose={() => {
+                      // Without a shared video there is only the link form to
+                      // close. Ending the session here would stop a video the
+                      // peer has just started.
+                      if (sharedVideo) void closeWatch();
+                      else setWatchOpen(false);
+                    }}
                   />
                 </div>
               )}

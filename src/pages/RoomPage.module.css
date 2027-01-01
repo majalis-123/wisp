@@ -182,6 +182,7 @@
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -193,7 +194,7 @@
   flex-direction: column;
 }
 
-/* The composer stays whole however tall it grows. */
+/* The composer stays whole as long as the screen is tall enough for it. */
 .watch + .chat {
   min-height: auto;
 }
@@ -214,7 +215,7 @@
 }
 
 .roomWatching .messages {
-  flex-basis: 72px;
+  flex: 1 1000 72px;
 }
 
 /* Phones held sideways and desktop windows: video on the left, chat beside it. */
@@ -249,6 +250,16 @@
 
 .shell[data-keyboard-open="true"] .inviteBanner {
   display: none;
+}
+
+/* A phone held sideways in a browser tab: the keyboard leaves about 80px, and
+   those belong to the field being typed in. */
+.shell[data-low="true"] .header {
+  display: none;
+}
+
+.shell[data-low="true"] .toastWrap {
+  top: 8px;
 }
 
 .canvasPanel {

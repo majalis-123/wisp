@@ -2,9 +2,11 @@ import { describe, it, expect } from "vitest";
 import {
   IME_CONFIRM_GUARD_MS,
   MAX_TEXTAREA_HEIGHT,
+  PICKER_OPENING_MS,
   SINGLE_LINE_TEXTAREA_HEIGHT,
   computeTextareaHeight,
   shouldSubmitOnKeyDown,
+  showsPickerClosed,
 } from "./messageInputHelpers";
 
 describe("messageInputHelpers", () => {
@@ -62,21 +64,22 @@ describe("messageInputHelpers", () => {
   });
 
   it("clamps textarea height cleanly between single-line and max height", () => {
-    expect(computeTextareaHeight(20)).toEqual({
-      height: SINGLE_LINE_TEXTAREA_HEIGHT,
-      overflowY: "hidden",
-    });
-    expect(computeTextareaHeight(34)).toEqual({
-      height: 34,
-      overflowY: "hidden",
-    });
-    expect(computeTextareaHeight(78)).toEqual({
-      height: 78,
-      overflowY: "hidden",
-    });
-    expect(computeTextareaHeight(160)).toEqual({
-      height: MAX_TEXTAREA_HEIGHT,
-      overflowY: "auto",
-    });
+    expect(computeTextareaHeight(20)).toBe(SINGLE_LINE_TEXTAREA_HEIGHT);
+    expect(computeTextareaHeight(34)).toBe(34);
+    expect(computeTextareaHeight(78)).toBe(78);
+    expect(computeTextareaHeight(160)).toBe(MAX_TEXTAREA_HEIGHT);
+  });
+
+  it("does not take a stray touch while the picker opens for its closing", () => {
+    const touch = { signal: "input" as const, hasTouchScreen: true };
+    expect(showsPickerClosed({ ...touch, sinceOpenedMs: 20 })).toBe(false);
+    expect(showsPickerClosed({ ...touch, sinceOpenedMs: PICKER_OPENING_MS - 1 })).toBe(false);
+    expect(showsPickerClosed({ ...touch, sinceOpenedMs: PICKER_OPENING_MS })).toBe(true);
+  });
+
+  it("trusts returning focus except on phones, whose picker survives an app switch", () => {
+    const focus = { signal: "focus" as const, sinceOpenedMs: 5000 };
+    expect(showsPickerClosed({ ...focus, hasTouchScreen: false })).toBe(true);
+    expect(showsPickerClosed({ ...focus, hasTouchScreen: true })).toBe(false);
   });
 });

@@ -18,6 +18,7 @@ import {
   SINGLE_LINE_TEXTAREA_HEIGHT,
   computeTextareaHeight,
   shouldSubmitOnKeyDown,
+  showsPickerClosed,
 } from "./messageInputHelpers";
 import styles from "./MessageInput.module.css";
 
@@ -58,7 +59,8 @@ export function MessageInput({
   unlockedRef.current = unlocked;
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
-  const lastHeightRef = useRef(SINGLE_LINE_TEXTAREA_HEIGHT);
+  const pickerOpenedAtRef = useRef(0);
+  const pillRef = useRef<HTMLDivElement | null>(null);
   const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalTextareaRef ?? internalTextareaRef;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -99,16 +101,27 @@ export function MessageInput({
   }, [clearHideLockSuppression]);
 
   // The iPhone picker covers a page that still counts as visible and focused.
-  // Should it close without an event, the next touch or key shows it is gone.
+  // Should it close without an event, the next touch, key or (where it can be
+  // trusted) the returning focus shows it is gone.
   useEffect(() => {
     if (!pickingPhoto) return;
     onPickingPhotoChange?.(true);
-    const handleInput = () => setPickingPhoto(false);
+    const closeOn = (signal: "input" | "focus") => () => {
+      const sinceOpenedMs = performance.now() - pickerOpenedAtRef.current;
+      const hasTouchScreen = navigator.maxTouchPoints > 0;
+      if (showsPickerClosed({ signal, sinceOpenedMs, hasTouchScreen })) {
+        setPickingPhoto(false);
+      }
+    };
+    const handleInput = closeOn("input");
+    const handleFocus = closeOn("focus");
     window.addEventListener("pointerdown", handleInput, true);
     window.addEventListener("keydown", handleInput, true);
+    window.addEventListener("focus", handleFocus);
     return () => {
       window.removeEventListener("pointerdown", handleInput, true);
       window.removeEventListener("keydown", handleInput, true);
+      window.removeEventListener("focus", handleFocus);
       onPickingPhotoChange?.(false);
     };
   }, [pickingPhoto, onPickingPhotoChange]);
@@ -121,22 +134,28 @@ export function MessageInput({
 
   useLayoutEffect(() => {
     const el = textareaRef.current;
+    const pill = pillRef.current;
+    if (!el || !pill) return;
+
+    const setHeight = (px: number) => pill.style.setProperty("--text-height", `${px}px`);
+    setHeight(SINGLE_LINE_TEXTAREA_HEIGHT);
+    if (text !== "") setHeight(computeTextareaHeight(el.scrollHeight));
+  }, [text, textareaRef]);
+
+  // The field gets less than that height when the screen is low, so whether it
+  // has to scroll depends on the size it ends up with.
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
     if (!el) return;
-
-    if (text === "") {
-      if (lastHeightRef.current !== SINGLE_LINE_TEXTAREA_HEIGHT || el.style.height !== "") {
-        el.style.height = "";
-        el.style.overflowY = "hidden";
-        lastHeightRef.current = SINGLE_LINE_TEXTAREA_HEIGHT;
-      }
-      return;
-    }
-
-    el.style.height = `${SINGLE_LINE_TEXTAREA_HEIGHT}px`;
-    const { height, overflowY } = computeTextareaHeight(el.scrollHeight);
-    el.style.height = `${height}px`;
-    el.style.overflowY = overflowY;
-    lastHeightRef.current = height;
+    const updateOverflow = () => {
+      const scrolls = el.scrollHeight > el.clientHeight + 1;
+      el.style.overflowY = scrolls ? "auto" : "hidden";
+      if (scrolls && el.selectionEnd === el.value.length) el.scrollTop = el.scrollHeight;
+    };
+    updateOverflow();
+    const observer = new ResizeObserver(updateOverflow);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [text, textareaRef]);
 
   const handleChange = (value: string) => {
@@ -155,6 +174,7 @@ export function MessageInput({
     if (disabled || sending) return;
     setError(null);
     setPickingPhoto(true);
+    pickerOpenedAtRef.current = performance.now();
     suppressNextHideLock();
     fileInputRef.current?.click();
   };
@@ -249,78 +269,84 @@ export function MessageInput({
 
   const canSubmit = !disabled && !sending && (Boolean(text.trim()) || Boolean(selectedPhoto));
 
+  const hasStrips = Boolean(replyTarget || selectedPhoto || linkUrl);
+
   return (
     <div className={styles.container} data-keep-keyboard="true">
-      {replyTarget && (
-        <div className={styles.replyBar} role="region" aria-label="返信先">
-          <div className={styles.replyMeta}>
-            <span className={styles.replyLabel}>
-              {replyTarget.isOwn ? "自分への返信" : "相手への返信"}
-            </span>
-            <span className={styles.replyExcerptRow}>
-              {replyTarget.photo && <PhotoIcon size={12} className={styles.replyPhotoIcon} />}
-              <span className={styles.replyExcerpt}>
-                {sanitizeReplyExcerpt(replyTarget.text, Boolean(replyTarget.photo))}
+      {hasStrips && (
+        <div className={styles.strips}>
+          {replyTarget && (
+            <div className={styles.replyBar} role="region" aria-label="返信先">
+              <div className={styles.replyMeta}>
+                <span className={styles.replyLabel}>
+                  {replyTarget.isOwn ? "自分への返信" : "相手への返信"}
+                </span>
+                <span className={styles.replyExcerptRow}>
+                  {replyTarget.photo && <PhotoIcon size={12} className={styles.replyPhotoIcon} />}
+                  <span className={styles.replyExcerpt}>
+                    {sanitizeReplyExcerpt(replyTarget.text, Boolean(replyTarget.photo))}
+                  </span>
+                </span>
+              </div>
+              <button
+                type="button"
+                className={styles.stripCloseBtn}
+                onClick={() => onCancelReply?.()}
+                aria-label="返信をキャンセル"
+              >
+                <CloseIcon size={15} />
+              </button>
+            </div>
+          )}
+
+          {selectedPhoto && (
+            <div className={styles.photoBar} role="region" aria-label="選択中の写真">
+              <img
+                src={selectedPhoto.previewUrl}
+                alt="選択中の写真プレビュー"
+                className={styles.photoThumb}
+              />
+              <div className={styles.photoMeta}>
+                <span className={styles.photoTitle}>
+                  {sending ? "暗号化して送信中..." : "写真を添付"}
+                </span>
+                <span className={styles.photoSub}>
+                  {sending ? "自動で圧縮・暗号化しています" : `${selectedPhoto.sizeLabel}・Exif自動削除`}
+                </span>
+              </div>
+              <button
+                type="button"
+                className={styles.stripCloseBtn}
+                onClick={clearSelectedPhoto}
+                disabled={sending}
+                aria-label="写真の添付を取り消す"
+              >
+                <CloseIcon size={15} />
+              </button>
+            </div>
+          )}
+
+          {linkUrl && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={previewEnabled}
+              className={styles.previewToggle}
+              onPointerDown={(e) => e.preventDefault()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setApprovedPreviewUrl(previewEnabled ? null : linkUrl)}
+              disabled={disabled || sending}
+            >
+              <span className={styles.previewToggleText}>
+                <span className={styles.previewToggleTitle}>リンクのプレビューを付ける</span>
+                <span className={styles.previewToggleSub}>
+                  オンにすると、このURLだけサーバーに送られます
+                </span>
               </span>
-            </span>
-          </div>
-          <button
-            type="button"
-            className={styles.stripCloseBtn}
-            onClick={() => onCancelReply?.()}
-            aria-label="返信をキャンセル"
-          >
-            <CloseIcon size={15} />
-          </button>
+              <span className={styles.previewSwitch} aria-hidden="true" />
+            </button>
+          )}
         </div>
-      )}
-
-      {selectedPhoto && (
-        <div className={styles.photoBar} role="region" aria-label="選択中の写真">
-          <img
-            src={selectedPhoto.previewUrl}
-            alt="選択中の写真プレビュー"
-            className={styles.photoThumb}
-          />
-          <div className={styles.photoMeta}>
-            <span className={styles.photoTitle}>
-              {sending ? "暗号化して送信中..." : "写真を添付"}
-            </span>
-            <span className={styles.photoSub}>
-              {sending ? "自動で圧縮・暗号化しています" : `${selectedPhoto.sizeLabel}・Exif自動削除`}
-            </span>
-          </div>
-          <button
-            type="button"
-            className={styles.stripCloseBtn}
-            onClick={clearSelectedPhoto}
-            disabled={sending}
-            aria-label="写真の添付を取り消す"
-          >
-            <CloseIcon size={15} />
-          </button>
-        </div>
-      )}
-
-      {linkUrl && (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={previewEnabled}
-          className={styles.previewToggle}
-          onPointerDown={(e) => e.preventDefault()}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => setApprovedPreviewUrl(previewEnabled ? null : linkUrl)}
-          disabled={disabled || sending}
-        >
-          <span className={styles.previewToggleText}>
-            <span className={styles.previewToggleTitle}>リンクのプレビューを付ける</span>
-            <span className={styles.previewToggleSub}>
-              オンにすると、このURLだけサーバーに送られます
-            </span>
-          </span>
-          <span className={styles.previewSwitch} aria-hidden="true" />
-        </button>
       )}
 
       <input
@@ -333,7 +359,7 @@ export function MessageInput({
         aria-hidden="true"
       />
 
-      <div className={styles.pill}>
+      <div ref={pillRef} className={styles.pill}>
         <button
           type="button"
           className={styles.attachBtn}

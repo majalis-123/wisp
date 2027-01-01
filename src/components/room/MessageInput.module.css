@@ -1,7 +1,9 @@
 .container {
   position: relative;
   z-index: 20;
-  flex-shrink: 0;
+  /* Only gives way once the messages above have no height left. */
+  flex: 0 1 auto;
+  min-height: 0;
   padding: 8px 12px max(8px, var(--safe-bottom));
   border-top: 1px solid var(--border);
   background: var(--composer-bg, var(--bg-elevated));
@@ -17,6 +19,21 @@
 
 .fileInput {
   display: none;
+}
+
+/* Reply, photo and link strips. They scroll when the screen is too low for all
+   of them, so that the field and the send button stay in view. */
+.strips {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.strips > * {
+  flex-shrink: 0;
 }
 
 .replyBar {
@@ -202,7 +219,12 @@
   transform: translateX(14px);
 }
 
+/* As tall as the text wants, down to a single line on low screens. */
 .pill {
+  flex: 0 1000 auto;
+  box-sizing: content-box;
+  height: var(--text-height, 34px);
+  min-height: 34px;
   display: flex;
   align-items: flex-end;
   gap: 6px;
@@ -249,10 +271,9 @@
 
 .input {
   flex: 1;
+  align-self: stretch;
   min-width: 0;
-  height: 34px;
   min-height: 34px;
-  max-height: 112px;
   padding: 6px 0;
   border: none;
   background: transparent;
@@ -299,6 +320,7 @@
 }
 
 .error {
+  flex-shrink: 0;
   color: var(--danger);
   font-size: 12px;
   margin: 0 8px;
